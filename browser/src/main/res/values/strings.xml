@@ -18,6 +18,7 @@
 	<string name="go">Go</string><string name="back">Back</string><string name="refresh">Refresh</string>
 	<string name="done">Use login cookies</string><string name="address">Web address</string><string name="open_external">Open in browser</string>
 	<string name="permission_title">Website permission</string><string name="permission_message">Allow %1$s to use %2$s?</string>
+	<string name="clipboard_write_permission">Allow %1$s to copy an image or text to the clipboard?</string>
 	<string name="camera">camera</string><string name="microphone">microphone</string><string name="location">location</string>
 	<string name="allow">Allow</string><string name="deny">Deny</string><string name="download">Download</string>
 	<string name="error">Unable to open: %1$s</string><string name="download_started">Download started</string>

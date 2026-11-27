@@ -117,7 +117,7 @@ internal object BrowserImages {
 
 	private fun HttpURLConnection.contentLengthLongCompat() = getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
 
-	private fun store(
+	fun store(
 		context: Context,
 		bytes: ByteArray,
 		declared: String,

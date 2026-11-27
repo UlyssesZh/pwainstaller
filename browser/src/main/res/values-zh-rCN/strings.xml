@@ -31,4 +31,5 @@
 	<string name="browser_print_page">打印</string>
 	<string name="browser_download_failed">无法保存此页面</string>
 	<string name="browser_page_saved">页面已保存</string>
+	<string name="clipboard_write_permission">允许 %1$s 将图片或文本复制到剪贴板吗？</string>
 </resources>

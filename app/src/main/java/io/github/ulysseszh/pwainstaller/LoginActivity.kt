@@ -177,7 +177,7 @@ class LoginActivity : BrowserActivity() {
 		onNegative: () -> Unit,
 		message: String?,
 		view: View?,
-	) {
+	): android.app.Dialog =
 		MaterialAlertDialogBuilder(this)
 			.setTitle(title)
 			.setMessage(message)
@@ -186,7 +186,6 @@ class LoginActivity : BrowserActivity() {
 			.setNegativeButton(negative) { _, _ -> onNegative() }
 			.setOnCancelListener { onNegative() }
 			.show()
-	}
 
 	override fun createContextMenu(
 		title: String,

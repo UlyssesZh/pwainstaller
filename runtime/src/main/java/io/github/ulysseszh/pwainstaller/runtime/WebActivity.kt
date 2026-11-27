@@ -227,6 +227,7 @@ class WebActivity : BrowserActivity() {
 
 	override fun configure(view: WebView) {
 		super.configure(view)
+		view.settings.mediaPlaybackRequiresUserGesture = false
 		view.setBackgroundColor(pageBackground)
 	}
 

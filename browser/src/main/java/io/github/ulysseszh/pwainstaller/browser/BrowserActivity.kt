@@ -368,6 +368,18 @@ open class BrowserActivity : Activity() {
 	}
 
 	private val popups = mutableListOf<WebView>()
+	private val clipboard by lazy {
+		BrowserClipboard(this, { it === current() && browserResumed }, { origin, allow, deny ->
+			showBrowserDialog(
+				getString(R.string.permission_title),
+				getString(R.string.allow),
+				getString(R.string.deny),
+				allow,
+				deny,
+				message = getString(R.string.clipboard_write_permission, origin),
+			)
+		})
+	}
 	private val redirectWorker =
 		java.util.concurrent.Executors
 			.newFixedThreadPool(2)
@@ -975,6 +987,7 @@ open class BrowserActivity : Activity() {
 	private fun isWeb(uri: Uri) = uri.scheme.equals("http", true) || uri.scheme.equals("https", true)
 
 	private fun injectFilters(view: WebView) {
+		clipboard.inject(view)
 		for ((marker, script) in customScripts) {
 			view.evaluateJavascript("/^https?:$/.test(location.protocol)&&!window[${JSONObject.quote(marker)}]") { needed ->
 				if (needed == "true") {
@@ -1001,6 +1014,7 @@ open class BrowserActivity : Activity() {
 
 	protected open fun configure(view: WebView) {
 		contextMenus.attach(view)
+		clipboard.attach(view)
 		pageUrls[view] = initialUrl().orEmpty()
 		view.settings.apply {
 			userAgent()?.let { userAgentString = it }
@@ -1197,6 +1211,7 @@ open class BrowserActivity : Activity() {
 					url: String,
 					favicon: android.graphics.Bitmap?,
 				) {
+					clipboard.navigating(view)
 					onBrowserPageStarted(view)
 					updatePageProgress(view, 0)
 					contextMenus.dismiss()
@@ -1374,6 +1389,7 @@ open class BrowserActivity : Activity() {
 
 				override fun onCloseWindow(window: WebView) {
 					if (popups.remove(window)) {
+						clipboard.detach(window)
 						contextMenus.dismiss()
 						content.removeView(window)
 						window.destroy()
@@ -1501,7 +1517,7 @@ open class BrowserActivity : Activity() {
 		onNegative: () -> Unit = {},
 		message: String? = null,
 		view: View? = null,
-	) {
+	): android.app.Dialog =
 		AlertDialog
 			.Builder(this)
 			.setTitle(title)
@@ -1511,7 +1527,6 @@ open class BrowserActivity : Activity() {
 			.setNegativeButton(negative) { _, _ -> onNegative() }
 			.setOnCancelListener { onNegative() }
 			.show()
-	}
 
 	private fun routeOutside(
 		view: WebView,
@@ -1562,6 +1577,7 @@ open class BrowserActivity : Activity() {
 							}
 						}
 						if (popups.remove(view)) {
+							clipboard.detach(view)
 							content.removeView(view)
 							view.destroy()
 							updatePageProgress(current(), current().progress)
@@ -1882,6 +1898,7 @@ open class BrowserActivity : Activity() {
 
 			popups.isNotEmpty() -> {
 				popups.removeAt(popups.lastIndex).let {
+					clipboard.detach(it)
 					content.removeView(it)
 					it.destroy()
 					updatePageProgress(current(), current().progress)
@@ -1909,6 +1926,7 @@ open class BrowserActivity : Activity() {
 	}
 
 	override fun onPause() {
+		clipboard.cancel()
 		// Capture before a moved activity receives its new density. Dividing an
 		// old pixel offset by that new density would restore a different CSS position.
 		if (::web.isInitialized && pausedViewportPages.isEmpty()) {
@@ -1944,6 +1962,7 @@ open class BrowserActivity : Activity() {
 	}
 
 	override fun onDestroy() {
+		clipboard.destroy()
 		displays?.unregisterDisplayListener(displayChanges)
 		viewportHandler.removeCallbacksAndMessages(null)
 		redirects.values.forEach { it.task?.cancel(true) }

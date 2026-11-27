@@ -1840,6 +1840,122 @@ class DeviceIntegrationTest {
 		assertTrue("Open link did not navigate to the link target", fixture.readyPaths.contains("/context-target"))
 	}
 
+	@Test fun pageClipboardWritesRequireConsentAndRejectEmbeddedFrameRequests() {
+		val screen =
+			instrumentation.startActivitySync(
+				Intent(context, BrowserTestActivity::class.java)
+					.putExtra("url", fixture.url("/clipboard-api"))
+					.putExtra("debug", true)
+					.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+			) as BrowserTestActivity
+		try {
+			awaitNative("Clipboard fixture must load") { fixture.readyPaths.contains("/clipboard-api") }
+			awaitUi("Browser must have focus") { screen.hasWindowFocus() }
+			instrumentation.runOnMainSync {
+				(context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+					.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+			}
+			clickText("Copy denied image")
+			clickText(context.getString(BrowserR.string.deny))
+			awaitNative("Deny must reject the page promise") {
+				fixture.clipboardStates.any { it.optString("mode") == "denied" && it.optString("result") == "NotAllowedError" }
+			}
+			awaitUi("Browser must regain focus") { screen.hasWindowFocus() }
+			instrumentation.runOnMainSync {
+				val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+				assertEquals(
+					"unchanged",
+					manager.primaryClip!!
+						.getItemAt(0)
+						.text
+						.toString(),
+				)
+				screen.page.evaluateJavascript("probeClipboardFrame()", null)
+			}
+			awaitNative("Even same-origin child frames must be rejected by native checks") {
+				fixture.clipboardStates.any { it.optString("mode") == "frame" && it.optString("result") == "NotAllowedError" }
+			}
+			clickText("Copy image")
+			clickText(context.getString(BrowserR.string.allow))
+			awaitNative("Allow must resolve the image clipboard promise") {
+				fixture.clipboardStates.any { it.optString("mode") == "image" && it.optString("result") == "ok" }
+			}
+			assertWebClipboardImage(context.packageName)
+			awaitUi("Browser must regain focus after reading the clipboard") { screen.hasWindowFocus() }
+			clickText("Copy text")
+			awaitNative("Plain text must copy natively or request clipboard permission") {
+				fixture.clipboardStates.any { it.optString("mode") == "text" } ||
+					activeNativeNodes().any { it.text?.toString().equals(context.getString(BrowserR.string.allow), true) }
+			}
+			if (fixture.clipboardStates.none { it.optString("mode") == "text" }) {
+				clickText(context.getString(BrowserR.string.allow))
+			}
+			awaitNative("Plain text ClipboardItems must also work") {
+				fixture.clipboardStates.any { it.optString("mode") == "text" && it.optString("result") == "ok" }
+			}
+			inspectClipboard({ it.getItemAt(0).text?.toString() == "Clipboard text ✓" }) { }
+		} finally {
+			instrumentation.runOnMainSync { screen.finish() }
+		}
+	}
+
+	private fun assertWebClipboardImage(
+		packageName: String?,
+		withText: Boolean = true,
+	) {
+		inspectClipboard({ clip ->
+			clip.getItemAt(0).uri?.let { packageName == null || it.authority == "$packageName.images" } == true
+		}) { clip ->
+			assertTrue(clip.description.hasMimeType("image/png"))
+			assertEquals(withText, clip.description.hasMimeType("text/plain"))
+			if (withText) {
+				assertEquals("Clipboard image ✓", clip.getItemAt(0).text?.toString())
+			} else {
+				assertNull(clip.getItemAt(0).text)
+			}
+			context.contentResolver.openInputStream(requireNotNull(clip.getItemAt(0).uri)).use { input ->
+				val bitmap = requireNotNull(BitmapFactory.decodeStream(input))
+				assertEquals(12, bitmap.width)
+				assertEquals(8, bitmap.height)
+				assertEquals(Color.rgb(18, 52, 86), bitmap.getPixel(0, 0))
+				bitmap.recycle()
+			}
+		}
+	}
+
+	@Test fun installedWebAppsCanCopyPngClipboardItemsWithPromiseRepresentations() {
+		val name = "io.github.ulysseszh.pwainstaller.integrationclipboard"
+		val app =
+			WebApp().apply {
+				set("baseUrl", fixture.url("/"))
+				set("packageName", name)
+				set("adblockRules", "")
+				manifest().put("start_url", fixture.url("/clipboard-api"))
+				validate()
+			}
+		try {
+			val apk = ApkBuilder.build(context, app)
+			install(apk)
+			apk.delete()
+			shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
+			awaitNative("Clipboard fixture must load") { fixture.readyPaths.contains("/clipboard-api") }
+			clickText("Copy PNG", name)
+			awaitNative("The provider must copy natively or offer clipboard permission") {
+				fixture.clipboardStates.any { it.optString("mode") == "png" } ||
+					activeNativeNodes().any { it.text?.toString().equals(context.getString(BrowserR.string.allow), true) }
+			}
+			if (fixture.clipboardStates.none { it.optString("mode") == "png" }) {
+				clickText(context.getString(BrowserR.string.allow), name)
+			}
+			awaitNative("Generated app must complete its image write") {
+				fixture.clipboardStates.any { it.optString("mode") == "png" && it.optString("result") == "ok" }
+			}
+			assertWebClipboardImage(null, withText = false)
+		} finally {
+			shell("pm uninstall $name")
+		}
+	}
+
 	@Test fun installedAppsOfferLinkAndImageContextActionsWithRealClipboardImages() {
 		val name = "io.github.ulysseszh.pwainstaller.integrationcontext"
 		val app =
@@ -8125,6 +8241,7 @@ class DeviceIntegrationTest {
 		val navigationCookies = ConcurrentHashMap<String, String>()
 		val navigationAgents = ConcurrentHashMap<String, String>()
 		val clickPoints = ConcurrentHashMap<String, JSONObject>()
+		val clipboardStates = CopyOnWriteArrayList<JSONObject>()
 		val readyPaths = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 		val fetchStarted = CountDownLatch(1)
 		val continueFetch = CountDownLatch(1)
@@ -8537,6 +8654,76 @@ class DeviceIntegrationTest {
 									binary = IconData.decode(IconData.default)
 									""
 								}
+							}
+
+							path.startsWith("/clipboard-state?") -> {
+								val result = JSONObject(Uri.parse(path).getQueryParameter("data")!!)
+								clipboardStates.add(result)
+								android.util.Log.i("PwaClipboardTest", result.toString())
+								"ok"
+							}
+
+							path == "/clipboard-api" -> {
+								"""
+								<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+								<button onclick="writeClipboard('image')">Copy image</button>
+								<button onclick="writeClipboard('png')">Copy PNG</button>
+								<button onclick="writeClipboard('denied')">Copy denied image</button>
+								<button onclick="writeClipboard('text')">Copy text</button>
+								<iframe src="/clipboard-frame"></iframe>
+								<script>
+								function reportClipboard(mode, result) {
+									fetch('/clipboard-state?data=' + encodeURIComponent(JSON.stringify({ mode: mode, result: result })));
+								}
+
+								async function writeClipboard(mode) {
+									try {
+										var data = { 'text/plain': new Blob(['Clipboard text ✓'], { type: 'text/plain' }) };
+										if (mode !== 'text') {
+											var canvas = document.createElement('canvas');
+											canvas.width = 12;
+											canvas.height = 8;
+											var context = canvas.getContext('2d');
+											context.fillStyle = '#123456';
+											context.fillRect(0, 0, 12, 8);
+											data['image/png'] = new Promise(function (resolve) {
+												canvas.toBlob(resolve);
+											});
+											if (mode === 'png') {
+												delete data['text/plain'];
+											} else {
+												data['text/plain'] = new Blob(['Clipboard image ✓'], { type: 'text/plain' });
+											}
+										}
+										// Expire transient activation, reproducing async site image generation.
+										await new Promise(function (resolve) {
+											setTimeout(resolve, 5500);
+										});
+										await navigator.clipboard.write([new ClipboardItem(data)]);
+										reportClipboard(mode, 'ok');
+									} catch (error) {
+										reportClipboard(mode, error.name);
+									}
+								}
+
+								function probeClipboardFrame() {
+									var bridge = document.querySelector('iframe').contentWindow.__pwaClipboardWrite;
+									bridge.onmessage = function (event) {
+										reportClipboard('frame', JSON.parse(event.data).error);
+									};
+									bridge.postMessage(JSON.stringify({
+										id: 'frame-probe',
+										action: 'begin',
+										parts: [{ type: 'text/plain', size: 1 }],
+									}));
+								}
+								fetch('/layout?page=/clipboard-api&data=[]');
+								</script>
+								""".trimIndent()
+							}
+
+							path == "/clipboard-frame" -> {
+								"<!doctype html><title>Clipboard subframe</title>"
 							}
 
 							path == "/context-menu" -> {
