@@ -561,9 +561,16 @@ class DeviceIntegrationTest {
 			apk.delete()
 			shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
 			awaitNative("The navigation page must load") { fixture.readyPaths.contains("/inside/native-launch") }
-			clickText("Native app redirect", name)
-			awaitNative("The final redirect URL must go straight to its native handler even when its server is unreachable", timeout = 20000) {
-				activeNativeNodes().any { it.packageName?.toString() == context.packageName && it.text?.toString() == destination }
+			tapWebElement("Native app redirect", name)
+			try {
+				awaitNative("The final redirect URL must go straight to its native handler even when its server is unreachable", timeout = 20000) {
+					activeNativeNodes().any { it.packageName?.toString() == context.packageName && it.text?.toString() == destination }
+				}
+			} catch (failure: AssertionError) {
+				throw AssertionError(
+					"${failure.message}; requests=${fixture.requestedPaths}; windows=${activeNativeNodes().map { "${it.packageName}:${it.text}" }}",
+					failure,
+				)
 			}
 			assertEquals(
 				"The system must receive the resolved URL without loading the original redirect again",
@@ -1582,6 +1589,10 @@ class DeviceIntegrationTest {
 			assertTrue("Manifest fetching must start while rule-suggestion workers are unavailable", fixture.fetchStarted.await(5, TimeUnit.SECONDS))
 			fixture.continueFetch.countDown()
 			awaitUi("Missing filter lists must not prevent creating the app") { editor.isFinishing }
+			// The editor closes as soon as the background save is submitted.
+			awaitNative("The submitted metadata must be saved while rule-suggestion workers remain blocked") {
+				AppDatabase(context).use { it.get(key) != null }
+			}
 			val saved = AppDatabase(context).use { it.get(key) }
 			assertEquals("Progress fixture", saved?.name())
 			assertEquals("", saved?.s("adblockRules"))
@@ -1707,6 +1718,29 @@ class DeviceIntegrationTest {
 				shell("cmd overlay disable --user 0 $overlay")
 			}
 		}
+	}
+
+	private fun tapWebElement(
+		label: String,
+		packageName: String,
+	) {
+		var x = 0
+		var y = 0
+		awaitNative("The web element must have current touch bounds: $label") {
+			val point = fixture.clickPoints[label] ?: return@awaitNative false
+			val view =
+				activeNativeNodes().firstOrNull {
+					it.packageName?.toString() == packageName && it.className?.toString() == "android.webkit.WebView"
+				} ?: return@awaitNative false
+			val bounds = android.graphics.Rect().also(view::getBoundsInScreen)
+			val scale = bounds.width() / point.getDouble("width")
+			x = (bounds.left + point.getDouble("x") * scale).toInt()
+			y = (bounds.top + point.getDouble("y") * scale).toInt()
+			bounds.contains(x, y)
+		}
+		// WebView can acknowledge accessibility clicks without supplying focus or
+		// transient user activation. Send real input for navigation and IME tests.
+		shell("input tap $x $y")
 	}
 
 	private fun longPressWebElement(
@@ -1986,6 +2020,9 @@ class DeviceIntegrationTest {
 			apk.delete()
 			shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
 			longPressWebElement("Slow image", name)
+			// The preload scanner can request the image before the page sets its cookie.
+			// Arm the slow response explicitly rather than counting earlier image requests.
+			fixture.delayImageCopy.set(true)
 			clickText(context.getString(BrowserR.string.context_copy_image), name)
 			assertTrue("The selected image must load in the background", fixture.imageCopyStarted.await(5, TimeUnit.SECONDS))
 			inspectClipboard({ it.getItemAt(0).uri?.authority == "$name.images" }) { clip ->
@@ -2480,16 +2517,43 @@ class DeviceIntegrationTest {
 			}
 		val deadline = System.currentTimeMillis() + 10000
 		var visible = emptyList<AccessibilityNodeInfo>()
+		var menuSettled = false
 		while (System.currentTimeMillis() < deadline) {
 			visible =
 				instrumentation.uiAutomation.rootInActiveWindow
 					?.let(::descendants)
 					.orEmpty()
+			if (!menuSettled && visible.any { it.className?.toString() == "android.widget.ListView" }) {
+				// PopupWindow can initially expose bounds displaced by one menu row.
+				// Refresh the nodes after its placement and entrance animation settle.
+				try {
+					instrumentation.uiAutomation.waitForIdle(500, 5000)
+				} catch (_: TimeoutException) {
+					// Background progress can keep producing accessibility events even
+					// after the menu's own animation has finished.
+				}
+				menuSettled = true
+				continue
+			}
 			val matches =
 				visible.filter {
 					it.packageName?.toString() == packageName &&
 						(it.text?.toString().equals(text, true) || it.contentDescription?.toString().equals(text, true))
 				}
+			// Some providers acknowledge ACTION_CLICK on a DOM node without
+			// navigating or granting user activation. Native controls still use
+			// accessibility actions; visible page controls receive real touch input.
+			matches.firstOrNull { node ->
+				node.isVisibleToUser && generateSequence(node) { it.parent }.any {
+					it.className?.toString() == "android.webkit.WebView"
+				}
+			}?.let { node ->
+				val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
+				if (bounds.width() > 0 && bounds.height() > 0) {
+					shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
+					return
+				}
+			}
 			if (matches
 					.any { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
 			) {
@@ -2939,8 +3003,18 @@ class DeviceIntegrationTest {
 		}
 	}
 
+	private fun assumeFreeformSupport() {
+		// Force-resizable flags alone do not provide the window-management support
+		// that desktop/freeform tests require, notably on phone Genymotion images.
+		Assume.assumeTrue(
+			"The device must support freeform window management",
+			context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT),
+		)
+	}
+
 	@Test fun unpluggingAnExternalFreeformDisplayAndReconnectingAtTheSameSizeKeepsAllFourPageCornersVisible() {
 		Assume.assumeTrue(Build.VERSION.SDK_INT >= 30)
+		assumeFreeformSupport()
 		val name = "io.github.ulysseszh.pwainstaller.integrationhotplug"
 		val app = WebApp().apply {
 			set("baseUrl", fixture.url("/"))
@@ -3052,6 +3126,7 @@ class DeviceIntegrationTest {
 
 	@Test fun freeformResizingAndDisplayReconnectionRetainThePageAndRefreshItsViewport() {
 		Assume.assumeTrue(Build.VERSION.SDK_INT >= 30)
+		assumeFreeformSupport()
 		val name = "io.github.ulysseszh.pwainstaller.integrationwindows"
 		val app = WebApp().apply {
 			set("baseUrl", fixture.url("/"))
@@ -3221,16 +3296,19 @@ class DeviceIntegrationTest {
 			return state
 		}
 
-		fun toggle(case: String, expectedRequests: Int) {
+		fun toggle(case: String) {
 			val initial = verify(case, true)
 			val token = initial.getString("token")
+			// Startup can retry a request before the document is ready. Measure only
+			// the theme transitions, and independently retain the document's JS token.
+			val initialRequests = fixture.requestedPaths.count { it == "/color-scheme?case=$case" }
 			night(false)
 			val light = verify(case, false, token, initial.getInt("changes") + 1)
 			night(true)
 			verify(case, true, token, light.getInt("changes") + 1)
 			assertEquals(
 				"Switching themes must not reload the page",
-				expectedRequests,
+				initialRequests,
 				fixture.requestedPaths.count { it == "/color-scheme?case=$case" },
 			)
 		}
@@ -3250,15 +3328,16 @@ class DeviceIntegrationTest {
 				apk.delete()
 				night(true)
 				shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
-				toggle(case, 1)
+				toggle(case)
 				shell("am force-stop $name")
 				night(false)
 				fixture.colorSchemeStates.clear()
 				shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
 				val initial = verify(case, false)
+				val initialRequests = fixture.requestedPaths.count { it == path }
 				night(true)
 				verify(case, true, initial.getString("token"), initial.getInt("changes") + 1)
-				assertEquals(2, fixture.requestedPaths.count { it == path })
+				assertEquals("Switching themes must not request the document again", initialRequests, fixture.requestedPaths.count { it == path })
 				shell("am force-stop $name")
 			}
 			// The temporary browser shares the same WebView configuration path.
@@ -3270,7 +3349,7 @@ class DeviceIntegrationTest {
 			}
 			session = LoginSessions.begin(context, app.s("key"))
 			context.startActivity(LoginSessions.intent(context, app, session!!).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-			toggle("temporary", 1)
+			toggle("temporary")
 		} finally {
 			session?.let { LoginSessions.discard(context, it) }
 			packages.values.forEach { shell("pm uninstall $it") }
@@ -3347,9 +3426,10 @@ class DeviceIntegrationTest {
 				shell("cmd uimode night no")
 				shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
 				verify(name, case == "toolbar", Color.rgb(20, 107, 140))
+				val initialRequests = fixture.requestedPaths.count { it == path }
 				shell("cmd uimode night yes")
 				verify(name, case == "toolbar", Color.rgb(237, 188, 66))
-				assertEquals("Changing color scheme must not reload the page", 1, fixture.requestedPaths.count { it == path })
+				assertEquals("Changing color scheme must not request the page again", initialRequests, fixture.requestedPaths.count { it == path })
 				fixture.themeCommands[case] = "dynamic"
 				verify(name, case == "toolbar", Color.rgb(29, 161, 242))
 				fixture.themeCommands[case] = "invalid"
@@ -3564,6 +3644,8 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun fixedBottomBarsUseTheWholeViewportAndKeyboardInsetsAreAppliedOnce() {
+		Assume.assumeTrue("An enabled software keyboard is required", shell("ime list -s").isNotBlank())
+		val previousKeyboard = shell("settings get secure show_ime_with_hard_keyboard").trim()
 		val name = "io.github.ulysseszh.pwainstaller.integrationinsets"
 		val service = instrumentation.uiAutomation.serviceInfo
 		val oldFlags = service.flags
@@ -3590,13 +3672,15 @@ class DeviceIntegrationTest {
 			}
 		}
 		try {
+			// Genymotion and hardware-keyboard AVDs otherwise suppress the IME.
+			shell("settings put secure show_ime_with_hard_keyboard 1")
 			val apk = ApkBuilder.build(context, app)
 			install(apk)
 			apk.delete()
 			shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
 			verify()
 			val initialHeight = fixture.insetStates.last().getDouble("height")
-			clickText("Keyboard field", name)
+			tapWebElement("Keyboard field", name)
 			awaitNative("Keyboard must resize the native WebView") { fixture.insetStates.last().getDouble("height") < initialHeight - 80 }
 			verify()
 			awaitNative("Native layout must reserve keyboard space exactly once") {
@@ -3622,6 +3706,11 @@ class DeviceIntegrationTest {
 			verify()
 		} finally {
 			shell("pm uninstall $name")
+			if (previousKeyboard == "null") {
+				shell("settings delete secure show_ime_with_hard_keyboard")
+			} else {
+				shell("settings put secure show_ime_with_hard_keyboard $previousKeyboard")
+			}
 			service.flags = oldFlags
 			instrumentation.uiAutomation.serviceInfo = service
 		}
@@ -3829,6 +3918,11 @@ class DeviceIntegrationTest {
 			val original = AdblockSettings.cachedDefaults(context, app.s("baseUrl"))
 			assertTrue(original.contains("cookie-notice"))
 			assertFalse(original.contains("elsewhere.test"))
+			assertTrue(
+				"The selected rules must block the image before packaging: $original",
+				io.github.ulysseszh.pwainstaller.core.AdblockRules.Engine(original)
+					.blocks("http://localhost:${fixture.port}/ad-resource.svg", fixture.url("/"), "image"),
+			)
 			app.set("adblockRules", original)
 			app.validate()
 			AppDatabase(context).use { it.save(app) }
@@ -3836,6 +3930,8 @@ class DeviceIntegrationTest {
 			ZipFile(apk).use { zip ->
 				assertNotNull(zip.getEntry("assets/adblock.js"))
 				assertNotNull(zip.getEntry("assets/licenses/adguard.txt"))
+				val metadata = zip.getInputStream(zip.getEntry("assets/webapp.json")).bufferedReader().use { JSONObject(it.readText()) }
+				assertEquals(original, metadata.getString("adblockRules"))
 			}
 			assertTrue("Filtered APK should stay below 1 MiB: ${apk.length()}", apk.length() < 1024 * 1024)
 			install(apk)
@@ -5157,8 +5253,20 @@ class DeviceIntegrationTest {
 			java.util.concurrent.atomic
 				.AtomicInteger()
 		val hidden = AtomicBoolean()
+
+		fun normalViewportReady(): Boolean {
+			val insets = androidx.core.view.ViewCompat.getRootWindowInsets(screen.pageRoot) ?: return false
+			val types = androidx.core.view.WindowInsetsCompat.Type.systemBars()
+			val bars = insets.getInsets(types)
+			val visibleBars = androidx.core.view.WindowInsetsCompat.Type.statusBars() or androidx.core.view.WindowInsetsCompat.Type.navigationBars()
+			return screen.hasWindowFocus() && insets.isVisible(visibleBars) &&
+				!insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) &&
+				screen.page.height == screen.window.decorView.height - bars.top - bars.bottom &&
+				!screen.page.isLayoutRequested && !screen.pageRoot.isLayoutRequested
+		}
 		try {
 			awaitUi("Media fixture must load") { screen.page.progress == 100 && screen.page.contentHeight > 2000 }
+			awaitUi("The initial system bars and viewport must finish appearing") { normalViewportReady() }
 			instrumentation.runOnMainSync {
 				screen.page.addOnAttachStateChangeListener(
 					object : View.OnAttachStateChangeListener {
@@ -5195,14 +5303,20 @@ class DeviceIntegrationTest {
 					},
 				)
 			}
-			Thread.sleep(300)
+			awaitUi("Fullscreen must finish hiding both system bars before it is closed") {
+				val insets = androidx.core.view.ViewCompat.getRootWindowInsets(screen.pageRoot)
+				insets != null && !insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.statusBars()) &&
+					!insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+			}
 			instrumentation.runOnMainSync {
 				assertTrue("The document must stay visible beneath the fullscreen overlay", screen.page.isShown)
 				assertEquals(beforeHeight, screen.page.height)
 				assertEquals(beforeScroll, screen.page.scrollY)
 				screen.page.webChromeClient!!.onHideCustomView()
 			}
-			Thread.sleep(300)
+			awaitUi("Exiting fullscreen must restore the document viewport after the system-bar animation") {
+				normalViewportReady() && screen.page.height == beforeHeight
+			}
 			instrumentation.runOnMainSync {
 				assertTrue(hidden.get())
 				assertEquals(beforeHeight, screen.page.height)
@@ -5845,11 +5959,16 @@ class DeviceIntegrationTest {
 			assertTrue(locked.await(5, TimeUnit.SECONDS))
 			instrumentation.runOnMainSync { requireNotNull(tile()).performLongClick() }
 			clickText(context.getString(R.string.reinstall), context.packageName)
-			awaitUi("Queued icon progress must appear before metadata preparation can run") {
-				main.busy && tile()?.let { card ->
-					card.contentDescription.toString().contains(context.getString(R.string.build_queued)) &&
-						views(card).filterIsInstance<com.google.android.material.progressindicator.LinearProgressIndicator>().any { it.isShown }
-				} == true
+			var status = ""
+			try {
+				awaitUi("Queued icon progress must appear before metadata preparation can run") {
+					val card = tile()
+					val progress = card?.let(::views)?.filterIsInstance<com.google.android.material.progressindicator.LinearProgressIndicator>().orEmpty()
+					status = "busy=${main.busy}, label=${card?.contentDescription}, progress=${progress.map { "${it.visibility}/${it.isShown}" }}"
+					main.busy && card?.contentDescription.toString().contains(context.getString(R.string.build_queued)) && progress.any { it.isShown }
+				}
+			} catch (failure: AssertionError) {
+				throw AssertionError("${failure.message}; $status", failure)
 			}
 		} finally {
 			// Close the test activity before releasing its metadata task, so no installation is submitted.
@@ -7609,6 +7728,9 @@ class DeviceIntegrationTest {
 				LoginSessions.current(context) == null &&
 					InstallCoordinator.tokens(context).isEmpty()
 			}
+			// Sealing removes the temporary-session record before creating the import
+			// job. Wait for the whole UI operation, not that short gap between records.
+			awaitUi("The confirmed profile import must finish") { !main!!.busy }
 			token = null
 			fixture.profileCookie.set(null)
 			shell(
@@ -8139,9 +8261,7 @@ class DeviceIntegrationTest {
 		val continuePage = CountDownLatch(1)
 		val imageCopyStarted = CountDownLatch(1)
 		val continueImageCopy = CountDownLatch(1)
-		val imageCopyRequests =
-			java.util.concurrent.atomic
-				.AtomicInteger()
+		val delayImageCopy = AtomicBoolean()
 		val cutoutWidths = CopyOnWriteArrayList<Int>()
 		val displayResult = AtomicReference<JSONObject>()
 		val requestCount =
@@ -8540,7 +8660,7 @@ class DeviceIntegrationTest {
 									status = 403
 									"Sign in"
 								} else {
-									waitForImageCopy = imageCopyRequests.incrementAndGet() > 1
+									waitForImageCopy = delayImageCopy.get()
 									binary = IconData.decode(IconData.default)
 									""
 								}
@@ -8940,6 +9060,7 @@ class DeviceIntegrationTest {
 							}
 
 							path == "/ad-resource.svg" -> {
+								android.util.Log.d("PwaAdblockTest", "Unexpected image request: $first; headers=$headers")
 								adResourceRequests.incrementAndGet()
 								type = "image/svg+xml"
 								"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>"""
@@ -8952,10 +9073,13 @@ class DeviceIntegrationTest {
 							}
 
 							path.startsWith("/adblock-check") -> {
+								// Exercise one normal image request, independently of legacy
+								// Chromium's speculative parser preload before interception.
 								"""
 								<html><body style="overflow:hidden"><div id="cookie-notice">Cookie notice</div><div class="banner">Install our app</div>
-																							<img src="http://localhost:${server.localPort}/ad-resource.svg" onerror="window.imageBlocked=true" onload="window.imageBlocked=false">
+																							<img id="blocked-image" onerror="window.imageBlocked=true" onload="window.imageBlocked=false">
 																							<script>
+								document.getElementById('blocked-image').src = 'http://localhost:${server.localPort}/ad-resource.svg';
 								var count = 0;
 								function check() {
 									var h = getComputedStyle(document.getElementById('cookie-notice')).display === 'none';

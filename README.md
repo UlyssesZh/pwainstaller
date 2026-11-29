@@ -61,6 +61,10 @@ With a running emulator or connected device:
 ```
 
 Device tests serve a local fixture website on the device.
+Freeform display tests require the device's `android.software.freeform_window_management`
+feature and skip on phone emulator images that do not provide it, including Genymotion.
+The keyboard test temporarily enables the software keyboard with hardware keyboards
+and restores the original setting afterward.
 
 ## License
 

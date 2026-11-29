@@ -31,6 +31,8 @@ Scroll offsets are captured before a display callback detaches the view or the a
 
 The public virtual display intentionally migrates its task on removal. The older overlay-display test manually moved the task before removing its display, which missed this sequence. Pixel checks also detect a bad compositor scale even when DOM dimensions appear consistent.
 
+The two freeform display tests require the device to advertise `android.software.freeform_window_management`. Phone-only emulator images such as Genymotion skip these checks: forcing developer flags does not supply supported desktop window management. The callback, deferred-layout, insets, and media tests still run on those images.
+
 `PhysicalDisplayTest#retainedWindowUsesTheReconnectedDisplaysDensity` is an opt-in check for a real monitor. Pass its current logical display ID using `-e externalDisplayId ID` to the AndroidJUnitRunner, then physically unplug and reconnect the monitor. It checks the retained document token, device pixel ratio, and CSS viewport against the native view. Without that argument, it is skipped. Debug-enabled builds also record display IDs and density under the `PwaViewport` log tag without logging page contents.
 
 ## Verification limits
