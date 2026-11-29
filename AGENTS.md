@@ -4,7 +4,7 @@ A native Kotlin Android app (`io.github.ulysseszh.pwainstaller`) that builds, si
 
 ## Build
 
-Install a JDK compatible with Gradle (17 or newer), Android SDK platform 37, and build tools 36.0.0. Set `ANDROID_HOME` or put your SDK path in an untracked `local.properties`:
+The build uses Android Gradle plugin 9.5.3 with built-in Kotlin and the Gradle 9.6.1 wrapper. Install JDK 17 or newer (CI uses JDK 21), Android SDK platform 37, and build tools 36.0.0. Set `ANDROID_HOME` or put your SDK path in an untracked `local.properties`:
 
 ```properties
 sdk.dir=/path/to/Android/Sdk
@@ -86,6 +86,8 @@ Filter-list downloads started in Settings and scheduled updates use the same Wor
 - `core`: Kotlin code for package identity, compiled-manifest string-pool rebuilding, and validated profile archives.
 
 Library reads use cached names, URLs, and small icon thumbnails rather than parsing every app’s full metadata. Existing databases backfill that cache in the background. Opening the editor loads its record once and prepares previews on a dedicated worker. After any creation-time fetching and migration decision, Save returns to the app list while cached default-rule selection, validation, metadata persistence, temporary-browser data export, installation preparation, and APK generation run as a background job. New apps appear in the list before persistence finishes; saving and building share the progress indicator, notification, and log. Validation failures offer **Edit web app** to restore the submitted values. Temporary browsing data handed to a queued save is archived before another temporary browser can clear it. Signing-key settings and validated identities are cached and warmed separately. Pending operations keep large metadata snapshots separate from their small status headers, so list refreshes do not repeatedly parse filter rules or icons.
+
+Resource optimization stays enabled. APK generation reads resource names, configurations, and actual ZIP paths from the compiled table, so shortened paths do not affect icon replacement or adaptive/themed icon handling. The reader supports ordinary, sparse, 16-bit-offset, and compact entries. The Gradle build uses public variant source APIs for generated icons and templates, without the deprecated global resource-optimization override.
 
 The manifest string pool is rebuilt with stable indices; arbitrary-length Unicode labels and package names are supported. The runtime template uses R8 to remove unused code. Generated APKs compress DEX, XML, and text assets while leaving PNG images and the resource table stored and aligned to four bytes. Only the scriptlet implementations and filtering helpers needed by an app are included; entire global filter downloads stay in the installer. Device tests check that a minimal generated APK remains below 400 KiB; actual size depends on icons, metadata, shortcuts, and filter helpers. A selected keystore signs every generated APK with v1 and v2 signatures. JVM tests verify the resulting APK using Android's `apksig` verifier. The build adapts the signer's non-inherited ASN.1 annotation lookup to `getAnnotation`, available on API 21, and uses Bouncy Castle's `jdk15to18` distribution for older Android cryptography APIs.
 

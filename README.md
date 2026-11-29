@@ -36,7 +36,7 @@ CSS resource URLs resolve relative to the page and remain subject to its loading
 
 ## Development
 
-Install a JDK compatible with Gradle (17 or newer), Android SDK platform 37, and build tools 36.0.0.
+The build uses Android Gradle plugin 9.5.3 with built-in Kotlin and the Gradle 9.6.1 wrapper. Install JDK 17 or newer (CI uses JDK 21), Android SDK platform 37, and build tools 36.0.0.
 Set `ANDROID_HOME` or put your SDK path in an untracked `local.properties`:
 
 ```properties

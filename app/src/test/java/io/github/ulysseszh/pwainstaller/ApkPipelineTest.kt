@@ -1,6 +1,7 @@
 package io.github.ulysseszh.pwainstaller
 
 import com.android.apksig.ApkVerifier
+import io.github.ulysseszh.pwainstaller.core.BinaryResources
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.jce.provider.BouncyCastleProvider
@@ -59,6 +60,12 @@ class ApkPipelineTest {
 	}
 
 	@Test fun generatesVerifiableAlignedApkFromRealRuntimeWithPinnedInstaller() {
+		listOf("runtime", "runtime-ui").forEach { module ->
+			verifyRuntimeTemplate(File("../$module/build/outputs/apk/release/$module-release-unsigned.apk"))
+		}
+	}
+
+	private fun verifyRuntimeTemplate(template: File) {
 		val app =
 			WebApp().apply {
 				set("baseUrl", "https://example.com/app/")
@@ -78,7 +85,6 @@ class ApkPipelineTest {
 				manifest().put("name", "Test 应用 🐉 " + "A".repeat(160)).put("id", "/stable-identity")
 				validate()
 			}
-		val template = File("../runtime/build/outputs/apk/release/runtime-release-unsigned.apk")
 		assertTrue("Build the runtime template first", template.isFile)
 		val apk =
 			ApkBuilder.assemble(
@@ -99,17 +105,27 @@ class ApkPipelineTest {
 		assertTrue(verification.isVerifiedUsingV2Scheme)
 		assertArrayEquals(cert.encoded, verification.signerCertificates.first().encoded)
 		ZipFile(apk).use { zip ->
+			val resources = BinaryResources.files(zip.getInputStream(zip.getEntry("resources.arsc")).readBytes())
+
+			fun path(
+				type: String,
+				name: String,
+				sdk: Int = 0,
+				density: Int? = null,
+			): String = resources.single { it.type == type && it.name == name && it.sdk == sdk && (density == null || it.density == density) }.path
+
 			val config = JSONObject(zip.getInputStream(zip.getEntry("assets/webapp.json")).bufferedReader().readText())
 			assertTrue(config.getBoolean("webViewDebugging"))
 			assertFalse(config.getBoolean("useNotchAreas"))
 			assertEquals("#8bd5ca", config.getString("darkThemeColor"))
 			assertEquals("#20242a", config.getString("darkBackgroundColor"))
-			assertArrayEquals(IconData.decode(app.s("icon")), zip.getInputStream(zip.getEntry("res/drawable/web_icon.png")).readBytes())
+			assertArrayEquals(IconData.decode(app.s("icon")), zip.getInputStream(zip.getEntry(path("drawable", "web_icon"))).readBytes())
 			assertEquals(5, config.getJSONArray("icons").length())
-			val densitySizes = mapOf("mdpi" to 64, "hdpi" to 192, "xhdpi" to 192, "xxhdpi" to 192, "xxxhdpi" to 192)
+			val densitySizes = mapOf(160 to 64, 240 to 192, 320 to 192, 480 to 192, 640 to 192)
 			densitySizes.forEach { (density, expected) ->
 				fun width(name: String): Int {
-					val bytes = zip.getInputStream(zip.getEntry("res/mipmap-$density-v4/$name.png")).readBytes()
+					val icon = resources.single { it.type == "mipmap" && it.name == name && it.density == density }
+					val bytes = zip.getInputStream(zip.getEntry(icon.path)).readBytes()
 					return ByteBuffer.wrap(bytes).getInt(16)
 				}
 				assertEquals(expected, width("web_icon"))
@@ -124,12 +140,12 @@ class ApkPipelineTest {
 			}
 			ZipFile(template).use { original ->
 				assertArrayEquals(
-					original.getInputStream(original.getEntry("res/drawable-v26/web_maskable_foreground.xml")).readBytes(),
-					zip.getInputStream(zip.getEntry("res/drawable-v26/web_icon_foreground.xml")).readBytes(),
+					original.getInputStream(original.getEntry(path("drawable", "web_maskable_foreground", 26))).readBytes(),
+					zip.getInputStream(zip.getEntry(path("drawable", "web_icon_foreground", 26))).readBytes(),
 				)
 				assertArrayEquals(
-					original.getInputStream(original.getEntry("res/mipmap-anydpi-v33/web_launcher.xml")).readBytes(),
-					zip.getInputStream(zip.getEntry("res/mipmap-anydpi-v33/web_launcher.xml")).readBytes(),
+					original.getInputStream(original.getEntry(path("mipmap", "web_launcher", 33))).readBytes(),
+					zip.getInputStream(zip.getEntry(path("mipmap", "web_launcher", 33))).readBytes(),
 				)
 			}
 			assertEquals("pinned-fingerprint", config.getString("installerCertificate"))

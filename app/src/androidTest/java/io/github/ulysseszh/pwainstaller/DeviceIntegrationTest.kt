@@ -22,6 +22,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import io.github.ulysseszh.pwainstaller.browser.BrowserCredentials
+import io.github.ulysseszh.pwainstaller.core.BinaryResources
 import io.github.ulysseszh.pwainstaller.core.DataArchive
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
@@ -166,12 +167,15 @@ class DeviceIntegrationTest {
 				val apk = ApkBuilder.build(context, restored)
 				try {
 					ZipFile(apk).use { zip ->
-						assertArrayEquals(icon, zip.getInputStream(zip.getEntry("res/drawable/web_icon.png")).readBytes())
+						val templateResources = BinaryResources.files(zip.getInputStream(zip.getEntry("resources.arsc")).readBytes())
+						val fallback = templateResources.single { it.type == "drawable" && it.name == "web_icon" && it.sdk == 0 }
+						assertArrayEquals(icon, zip.getInputStream(zip.getEntry(fallback.path)).readBytes())
 						assertArrayEquals(originalSvg, zip.getInputStream(zip.getEntry("assets/icons/0.svg")).readBytes())
 						val config = JSONObject(zip.getInputStream(zip.getEntry("assets/webapp.json")).bufferedReader().readText())
 						assertEquals("any", config.getJSONArray("icons").getJSONObject(0).getString("sizes"))
 						assertEquals("image/svg+xml", config.getJSONArray("icons").getJSONObject(0).getString("type"))
-						val raster = zip.getInputStream(zip.getEntry("res/mipmap-xxxhdpi-v4/web_icon.png")).readBytes()
+						val largest = templateResources.single { it.type == "mipmap" && it.name == "web_icon" && it.density == 640 }
+						val raster = zip.getInputStream(zip.getEntry(largest.path)).readBytes()
 						assertEquals(192, BitmapFactory.decodeByteArray(raster, 0, raster.size).width)
 					}
 					install(apk)

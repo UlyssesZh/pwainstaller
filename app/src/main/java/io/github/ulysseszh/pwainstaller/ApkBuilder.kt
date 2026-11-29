@@ -142,7 +142,16 @@ object ApkBuilder {
 				}
 			}
 			progress(ApkProgress(ApkProgress.Stage.ICONS, 0))
-			val densities = mapOf("mdpi" to 48, "hdpi" to 72, "xhdpi" to 96, "xxhdpi" to 144, "xxxhdpi" to 192)
+			val resources = BinaryResources.files(entries.getValue("resources.arsc"))
+
+			fun path(
+				type: String,
+				name: String,
+				sdk: Int = 0,
+			): String = resources.single { it.type == type && it.name == name && it.sdk == sdk }.path
+
+			val fallbackIcon = path("drawable", "web_icon")
+			val densities = mapOf(160 to 48, 240 to 72, 320 to 96, 480 to 144, 640 to 192)
 			val hasMaskable = IconData.best(app.icons(), 192, "maskable") != null
 			val hasMonochrome = IconData.best(app.icons(), 192, "monochrome") != null
 			val renderedIcons = mutableMapOf<Pair<JSONObject, Int>, ByteArray>()
@@ -156,14 +165,15 @@ object ApkBuilder {
 						?: IconData.bestEntry(app.icons(), target, "maskable") ?: return IconData.decode(app.s("icon"))
 				return renderedIcons.getOrPut(icon to target) { IconData.render(icon, target) }
 			}
-			val densityPattern =
-				Regex("res/mipmap-(mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi)(?:-v[0-9]+)?/(web_icon|web_adaptive_icon|web_monochrome_icon)\\.png")
-			val densityEntries = entries.keys.mapNotNull { name -> densityPattern.matchEntire(name)?.let { name to it } }
+			val densityEntries =
+				resources.filter {
+					it.type == "mipmap" && it.density in densities && it.name in setOf("web_icon", "web_adaptive_icon", "web_monochrome_icon")
+				}
 			val densityImages =
 				densityEntries
-					.mapIndexed { index, (name, match) ->
+					.mapIndexed { index, resource ->
 						val purpose =
-							when (match.groupValues[2]) {
+							when (resource.name) {
 								"web_adaptive_icon" -> {
 									if (hasMaskable) {
 										"maskable"
@@ -180,18 +190,28 @@ object ApkBuilder {
 									"any"
 								}
 							}
-						val target = densities.getValue(match.groupValues[1])
+						val target = densities.getValue(resource.density)
 						// Maskable artwork fills 76% of Android's 108dp adaptive canvas.
 						val pixels =
-							if (match.groupValues[2] == "web_adaptive_icon" && hasMaskable) {
+							if (resource.name == "web_adaptive_icon" && hasMaskable) {
 								kotlin.math.ceil(target * 108.0 / 48 * .76).toInt()
 							} else {
 								target
 							}
 						val bytes = image(pixels, purpose)
 						progress(ApkProgress(ApkProgress.Stage.ICONS, (index + 1) * 100 / densityEntries.size))
-						name to bytes
+						resource.path to bytes
 					}.toMap()
+			val xmlReplacements = mutableMapOf<String, ByteArray>()
+			if (hasMaskable) {
+				xmlReplacements[path("drawable", "web_icon_foreground", 26)] = entries.getValue(path("drawable", "web_maskable_foreground", 26))
+			}
+			if (!hasMonochrome) {
+				resources.filter { it.type == "mipmap" && it.name in setOf("web_launcher", "web_launcher_round") && it.sdk == 33 }.forEach { themed ->
+					val regular = resources.single { it.type == themed.type && it.name == themed.name && it.density == themed.density && it.sdk == 26 }
+					xmlReplacements[themed.path] = entries.getValue(regular.path)
+				}
+			}
 			run {
 				CountingOutputStream(unsigned.outputStream()).use { counter ->
 					ZipOutputStream(counter).use { output ->
@@ -209,12 +229,7 @@ object ApkBuilder {
 								bytes = densityImages.getValue(name)
 								densityIconsWritten++
 							}
-							if (name == "res/drawable-v26/web_icon_foreground.xml" && hasMaskable) {
-								bytes = entries.getValue("res/drawable-v26/web_maskable_foreground.xml")
-							}
-							if (name.startsWith("res/mipmap-anydpi-v33/") && !hasMonochrome) {
-								bytes = entries.getValue(name.replace("-v33/", "-v26/"))
-							}
+							xmlReplacements[name]?.let { bytes = it }
 							if (name == "resources.arsc") {
 								val theme = app.manifest().optString("theme_color")
 								val background = app.manifest().optString("background_color")
@@ -249,7 +264,7 @@ object ApkBuilder {
 										ManifestFeatures.filters(app.manifest(), app.s("baseUrl"), app.s("urlPatterns")),
 									)
 							}
-							if (name == "res/drawable/web_icon.png") {
+							if (name == fallbackIcon) {
 								bytes = IconData.decode(app.s("icon"))
 								iconWritten = true
 							}

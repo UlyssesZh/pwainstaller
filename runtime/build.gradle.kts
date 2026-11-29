@@ -4,7 +4,6 @@ import javax.imageio.ImageIO
 
 plugins {
 	id("com.android.application")
-	id("org.jetbrains.kotlin.android")
 }
 android {
 	namespace = "io.github.ulysseszh.pwainstaller.runtime"

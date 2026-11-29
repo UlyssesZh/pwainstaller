@@ -8,7 +8,6 @@ import java.util.zip.ZipOutputStream
 
 plugins {
 	id("com.android.application")
-	id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -28,16 +27,29 @@ android {
 		targetCompatibility = JavaVersion.VERSION_11
 		isCoreLibraryDesugaringEnabled = true
 	}
-	// Share the exact fallback PNG with the APK template and JVM metadata tests.
-	sourceSets.getByName("main").resources.apply {
-		srcDir("../runtime/src/main/res/drawable")
-		include("web_icon.png")
-	}
 	buildTypes { release { isMinifyEnabled = false } }
 	packaging { resources.excludes += listOf("META-INF/versions/**", "META-INF/*.kotlin_module", "META-INF/DEPENDENCIES") }
 	lint { disable += "QueryAllPackagesPermission" }
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11) } }
+
+/** Share only the fallback PNG with the installer and JVM metadata tests. */
+abstract class StageFallbackIcon : DefaultTask() {
+	@get:InputFile abstract val sourceIcon: RegularFileProperty
+
+	@get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+	@TaskAction fun stage() {
+		val destination = outputDirectory.file("web_icon.png").get().asFile
+		destination.parentFile.mkdirs()
+		sourceIcon.get().asFile.copyTo(destination, overwrite = true)
+	}
+}
+val fallbackIcon =
+	tasks.register<StageFallbackIcon>("stageFallbackIcon") {
+		sourceIcon.set(layout.projectDirectory.file("../runtime/src/main/res/drawable/web_icon.png"))
+		outputDirectory.set(layout.buildDirectory.dir("generated/fallbackIcon"))
+	}
 
 abstract class StageRuntimeTemplate : DefaultTask() {
 	@get:InputFile abstract val templateApk: RegularFileProperty
@@ -62,6 +74,7 @@ val template =
 	}
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 	variant.sources.assets?.addGeneratedSourceDirectory(template, StageRuntimeTemplate::outputDirectory)
+	variant.sources.resources?.addGeneratedSourceDirectory(fallbackIcon, StageFallbackIcon::outputDirectory)
 }
 
 /**
@@ -160,10 +173,11 @@ abstract class AndroidApkSigner : DefaultTask() {
 		return buffer.toByteArray()
 	}
 }
-val apksigSource by configurations.creating {
-	isTransitive = false
-	isCanBeConsumed = false
-}
+val apksigSource =
+	configurations.create("apksigSource") {
+		isTransitive = false
+		isCanBeConsumed = false
+	}
 val androidSigner =
 	tasks.register<AndroidApkSigner>("prepareAndroidApkSigner") {
 		sourceJars.from(apksigSource)
