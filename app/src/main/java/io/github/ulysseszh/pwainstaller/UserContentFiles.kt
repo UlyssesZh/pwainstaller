@@ -19,19 +19,13 @@ object UserContentFiles {
 		STYLE("userStyles"),
 	}
 
-	data class Entry(
-		val id: String,
-		val kind: Kind,
-		val name: String,
-		val code: String,
-		val url: String = "",
-	) {
-		fun json() =
-			JSONObject()
-				.put("id", id)
-				.put("name", name)
-				.put("code", code)
-				.put("url", url)
+	data class Entry(val id: String, val kind: Kind, val name: String, val code: String, val url: String = "") {
+		fun json() = JSONObject {
+			put("id", id)
+			put("name", name)
+			put("code", code)
+			put("url", url)
+		}
 
 		fun validate() {
 			require(UUID.fromString(id).toString() == id) { "Invalid user file ID" }
@@ -47,14 +41,10 @@ object UserContentFiles {
 
 	fun decode(bytes: ByteArray): String {
 		require(bytes.size <= MAX_FILE_BYTES) { "User file exceeds 1 MiB" }
-		return Charsets.UTF_8
-			.newDecoder()
-			.onMalformedInput(CodingErrorAction.REPORT)
-			.onUnmappableCharacter(CodingErrorAction.REPORT)
-			.decode(ByteBuffer.wrap(bytes))
-			.toString()
-			.removePrefix("\uFEFF")
-			.also { require('\u0000' !in it) { "Choose a UTF-8 text file" } }
+		return Charsets.UTF_8.newDecoder().apply {
+			onMalformedInput(CodingErrorAction.REPORT)
+			onUnmappableCharacter(CodingErrorAction.REPORT)
+		}.decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF").also { require('\u0000' !in it) { "Choose a UTF-8 text file" } }
 	}
 
 	fun read(data: JSONObject): List<Entry> =
@@ -69,10 +59,7 @@ object UserContentFiles {
 			}
 		}
 
-	fun put(
-		data: JSONObject,
-		files: List<Entry>,
-	) {
+	fun put(data: JSONObject, files: List<Entry>) {
 		Kind.entries.forEach { kind -> data.put(kind.key, JSONArray(files.filter { it.kind == kind }.map { it.json() })) }
 	}
 
@@ -83,11 +70,9 @@ object UserContentFiles {
 		require(payload(data).toByteArray(Charsets.UTF_8).size <= MAX_TOTAL_BYTES) { "Selected user files exceed 8 MiB" }
 	}
 
-	fun payload(data: JSONObject): String =
-		JSONObject()
-			.also { output ->
-				Kind.entries.forEach { output.put(it.key, data.optJSONArray(it.key) ?: JSONArray()) }
-			}.toString()
+	fun payload(data: JSONObject): String = JSONObject {
+		Kind.entries.forEach { put(it.key, data.optJSONArray(it.key) ?: JSONArray()) }
+	}.toString()
 
 	fun marker(entry: Entry) = "__pwaUserFile_" + entry.id.replace("-", "")
 

@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.net.URI
 import java.nio.channels.FileLock
 import java.util.UUID
 
@@ -148,42 +149,33 @@ object LoginSessions {
 					stage.deleteRecursively()
 				}
 			}
-			write(
-				context,
-				JSONObject()
-					.put("token", token)
-					.put("appKey", appKey)
-					.put("completed", false)
-					.put("fresh", seed == null),
-			)
+			write(context, JSONObject {
+				put("token", token)
+				put("appKey", appKey)
+				put("completed", false)
+				put("fresh", seed == null)
+			})
 			token
 		}
 	}
 
-	fun intent(
-		context: Context,
-		app: WebApp,
-		token: String,
-	): Intent {
+	fun intent(context: Context, app: WebApp, token: String): Intent {
 		val session = requireSession(context, token)
 		val fresh = session.optBoolean("fresh") && !session.optBoolean("opened")
 		write(context, session.put("opened", true))
 		val url =
 			session.optString("lastUrl").ifEmpty {
-				java.net
-					.URI(
-						app.s("manifestUrl").ifEmpty {
-							app.s("baseUrl")
-						},
-					).resolve(app.manifest().optString("start_url").ifEmpty { app.s("baseUrl") })
+				URI(app.s("manifestUrl").ifEmpty { app.s("baseUrl") })
+					.resolve(app.manifest().optString("start_url").ifEmpty { app.s("baseUrl") })
 					.toString()
 			}
-		return Intent(context, LoginActivity::class.java)
-			.putExtra("fresh", fresh)
-			.putExtra("session", token)
-			.putExtra("url", url)
-			.putExtra("headers", app.s("headers"))
-			.putExtra("userAgent", app.s("userAgent"))
+		return Intent(context, LoginActivity::class.java).apply {
+			putExtra("fresh", fresh)
+			putExtra("session", token)
+			putExtra("url", url)
+			putExtra("headers", app.s("headers"))
+			putExtra("userAgent", app.s("userAgent"))
+		}
 	}
 
 	fun completed(

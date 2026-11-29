@@ -106,12 +106,12 @@ object SaveJobs {
 								}
 								// Validation happens after leaving the editor. Keep all of the
 								// submitted values and temporary browsing data available to fix it.
-								val draft =
-									JSONObject()
-										.put("app", app.data)
-										.put("originalKey", originalKey)
-										.put("loginProfile", profile?.name)
-										.put("loginSession", loginSession)
+								val draft = JSONObject {
+									put("app", app.data)
+									put("originalKey", originalKey)
+									put("loginProfile", profile?.name)
+									put("loginSession", loginSession)
+								}
 								recoveryFile(context, key)?.writeText(draft.toString())
 							}.onFailure { log("Could not retain submitted draft: $it") }
 						}
@@ -131,11 +131,5 @@ object SaveJobs {
 		}
 	}
 
-	fun recoveryFile(
-		context: Context,
-		key: String,
-	): File? =
-		key
-			.takeIf { it.matches(Regex("[0-9a-f-]{36}")) }
-			?.let { File(context.filesDir, "save-draft-$it.json") }
+	fun recoveryFile(context: Context, key: String): File? = key.takeIf { it.matches(Regex("[0-9a-f-]{36}")) }?.let { File(context.filesDir, "save-draft-$it.json") }
 }

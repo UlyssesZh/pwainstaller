@@ -61,7 +61,7 @@ object InstallCoordinator {
 					}
 				}
 			}
-			check(preferences.edit().remove(token).commit())
+			preferences.checkCommit { remove(token) }
 		}
 		migrated.add(path)
 	}

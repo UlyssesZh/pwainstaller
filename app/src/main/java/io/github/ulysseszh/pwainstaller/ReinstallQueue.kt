@@ -20,7 +20,7 @@ object ReinstallQueue {
 	fun backgroundAllowed(context: Context): Boolean = prefs(context).getBoolean("background", false)
 
 	fun allowBackground(context: Context) {
-		check(prefs(context).edit().putBoolean("background", true).commit())
+		prefs(context).checkCommit { putBoolean("background", true) }
 	}
 
 	@Synchronized fun begin(context: Context) {
@@ -28,15 +28,12 @@ object ReinstallQueue {
 		check(InstallCoordinator.tokens(context).isEmpty()) { context.getString(R.string.finish_pending_first) }
 		val apps = AppDatabase(context).use { it.summaries() }
 		check(apps.isNotEmpty()) { context.getString(R.string.empty_title) }
-		check(
-			prefs(context)
-				.edit()
-				.putString("keys", JSONArray(apps.map { it.key }).toString())
-				.remove("active")
-				.putBoolean("paused", false)
-				.putBoolean("background", false)
-				.commit(),
-		)
+		prefs(context).checkCommit {
+			putString("keys", JSONArray(apps.map { it.key }).toString())
+			remove("active")
+			putBoolean("paused", false)
+			putBoolean("background", false)
+		}
 	}
 
 	@Synchronized fun next(context: Context): String? {
@@ -56,7 +53,7 @@ object ReinstallQueue {
 			val app = AppDatabase(context).use { it.get(key) }
 			if (app == null) {
 				keys.remove(0)
-				check(prefs(context).edit().putString("keys", keys.toString()).commit())
+				prefs(context).checkCommit { putString("keys", keys.toString()) }
 				continue
 			}
 			val existing =
@@ -64,16 +61,13 @@ object ReinstallQueue {
 					InstallCoordinator.summary(context, it).getJSONObject("app").getString("key") == key
 				}
 			val token = existing ?: InstallCoordinator.prepare(context, app, null)
-			check(prefs(context).edit().putString("active", token).commit())
+			prefs(context).checkCommit { putString("active", token).commit() }
 			return token
 		}
 		return null
 	}
 
-	@Synchronized fun complete(
-		context: Context,
-		token: String,
-	) {
+	@Synchronized fun complete(context: Context, token: String) {
 		if (active(context) != token) {
 			return
 		}
@@ -81,35 +75,30 @@ object ReinstallQueue {
 		if (keys.length() > 0) {
 			keys.remove(0)
 		}
-		check(
-			prefs(context)
-				.edit()
-				.putString("keys", keys.toString())
-				.remove("active")
-				.commit(),
-		)
+		prefs(context).checkCommit {
+			putString("keys", keys.toString())
+			remove("active")
+		}
 	}
 
-	@Synchronized fun pause(
-		context: Context,
-		token: String,
-		forgetOperation: Boolean = false,
-	) {
+	@Synchronized fun pause(context: Context, token: String, forgetOperation: Boolean = false) {
 		if (active(context) != token) {
 			return
 		}
-		val edit = prefs(context).edit().putBoolean("paused", true)
-		if (forgetOperation || token !in InstallCoordinator.tokens(context)) {
-			edit.remove("active")
+		prefs(context).checkCommit {
+			putBoolean("paused", true)
+			if (forgetOperation || token !in InstallCoordinator.tokens(context)) {
+				remove("active")
+			}
 		}
-		check(edit.commit())
 	}
 
 	fun resume(context: Context) {
-		val edit = prefs(context).edit().putBoolean("paused", false)
-		if (active(context)?.let { it !in InstallCoordinator.tokens(context) } == true) {
-			edit.remove("active")
+		prefs(context).checkCommit {
+			putBoolean("paused", false)
+			if (active(context)?.let { it !in InstallCoordinator.tokens(context) } == true) {
+				remove("active")
+			}
 		}
-		check(edit.commit())
 	}
 }

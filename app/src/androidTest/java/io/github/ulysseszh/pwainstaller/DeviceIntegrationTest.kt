@@ -160,7 +160,7 @@ class DeviceIntegrationTest {
 				assertEquals(app.s("icon"), restored.s("icon"))
 				assertArrayEquals(originalSvg, IconData.source(restored.icons().getJSONObject(0)))
 				assertEquals("any", restored.icons().getJSONObject(0).getString("sizes"))
-				restored.manifest().put("icons", JSONArray().put(JSONObject().put("src", fixture.url("/invalid-icon.png"))))
+				restored.manifest().put("icons", JSONArray().put(JSONObject { put("src", fixture.url("/invalid-icon.png")) }))
 				ManifestFetcher.refreshIcon(restored)
 				assertEquals(app.s("icon"), restored.s("icon"))
 				fixture.close() // Building from metadata must not depend on the website.
@@ -245,15 +245,10 @@ class DeviceIntegrationTest {
 		val app =
 			WebApp().apply {
 				set("baseUrl", fixture.url("/"))
-				manifest().put(
-					"icons",
-					JSONArray().put(
-						JSONObject().put(
-							"src",
-							"data:image/svg+xml;base64," + android.util.Base64.encodeToString(svg.toByteArray(), android.util.Base64.NO_WRAP),
-						),
-					),
-				)
+				manifest().put("icons", JSONArray().put(JSONObject { put(
+					"src",
+					"data:image/svg+xml;base64," + android.util.Base64.encodeToString(svg.toByteArray(), android.util.Base64.NO_WRAP),
+				) }))
 			}
 		ManifestFetcher.refreshIcon(app)
 		val bytes = IconData.decode(app.s("icon"))
@@ -271,21 +266,14 @@ class DeviceIntegrationTest {
 				set("packageName", name)
 				set("userAgent", "PwaFeatures/3.0")
 				manifest().put("file_handlers", JSONArray("""[{"action":"/open-file","accept":{"text/plain":[".txt"]}}]"""))
-				manifest().put(
-					"share_target",
-					JSONObject(
-						"""{"action":"/share","method":"POST","enctype":"multipart/form-data","params":{"title":"subject","text":"message","url":"link","files":[{"name":"uploads","accept":["text/plain",".txt"]}]}}""",
-					),
-				)
-				manifest().put(
-					"shortcuts",
-					JSONArray().put(
-						JSONObject()
-							.put("name", "Open fixture")
-							.put("url", fixture.url("/shortcut"))
-							.put("icons", JSONArray().put(JSONObject().put("src", fixture.url("/icon.svg")))),
-					),
-				)
+				manifest().put("share_target", JSONObject(
+					"""{"action":"/share","method":"POST","enctype":"multipart/form-data","params":{"title":"subject","text":"message","url":"link","files":[{"name":"uploads","accept":["text/plain",".txt"]}]}}""",
+				))
+				manifest().put("shortcuts", JSONArray().put(JSONObject {
+					put("name", "Open fixture")
+					put("url", fixture.url("/shortcut"))
+					put("icons", JSONArray().put(JSONObject().put("src", fixture.url("/icon.svg"))))
+				}))
 				validate()
 			}
 		val file =
@@ -2954,16 +2942,13 @@ class DeviceIntegrationTest {
 	@Test fun unpluggingAnExternalFreeformDisplayAndReconnectingAtTheSameSizeKeepsAllFourPageCornersVisible() {
 		Assume.assumeTrue(Build.VERSION.SDK_INT >= 30)
 		val name = "io.github.ulysseszh.pwainstaller.integrationhotplug"
-		val app =
-			WebApp().apply {
-				set("baseUrl", fixture.url("/"))
-				set("packageName", name)
-				manifest().put("start_url", fixture.url("/window-sizing"))
-				validate()
-			}
-		val settings =
-			listOf("enable_freeform_support", "force_resizable_activities")
-				.associateWith { shell("settings get global $it").trim() }
+		val app = WebApp().apply {
+			set("baseUrl", fixture.url("/"))
+			set("packageName", name)
+			manifest().put("start_url", fixture.url("/window-sizing"))
+			validate()
+		}
+		val settings = listOf("enable_freeform_support", "force_resizable_activities").associateWith { shell("settings get global $it").trim() }
 		val manager = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
 		var external: CapturedDisplay? = null
 
@@ -2975,10 +2960,7 @@ class DeviceIntegrationTest {
 		val colors = listOf("#f34a91", "#19d68c", "#2e6ae8", "#f6b820").map(Color::parseColor)
 		var diagnostic = ""
 
-		fun verify(
-			display: CapturedDisplay,
-			token: String,
-		) {
+		fun verify(display: CapturedDisplay, token: String) {
 			awaitNative("The reconnected window must paint all four corners at the correct scale", timeout = 20000) {
 				val state = fixture.viewportStates.lastOrNull() ?: return@awaitNative false
 				val picture = display.capture() ?: return@awaitNative false
@@ -3003,12 +2985,12 @@ class DeviceIntegrationTest {
 					val width = bounds[1].right - bounds[0].left
 					val height = bounds[2].bottom - bounds[0].top
 					diagnostic = "state=$state corners=$bounds counts=${counts.toList()} painted=${width}x$height"
-					val correct =
-						counts.all { it > 100 } && kotlin.math.abs(state.getDouble("ratio") - 1.0) <= .01 &&
-							kotlin.math.abs(width - state.getDouble("width") * state.getDouble("ratio")) <= 8 &&
-							kotlin.math.abs(height - state.getDouble("height") * state.getDouble("ratio")) <= 8 && state.getDouble("scroll") >= 250
+					val correct = counts.all { it > 100 } && kotlin.math.abs(state.getDouble("ratio") - 1.0) <= .01 &&
+						kotlin.math.abs(width - state.getDouble("width") * state.getDouble("ratio")) <= 8 &&
+						kotlin.math.abs(height - state.getDouble("height") * state.getDouble("ratio")) <= 8 &&
+						state.getDouble("scroll") >= 250
 					if (!correct) {
-						java.io.File(context.getExternalFilesDir(null), "display-reconnect-failure.png").outputStream().use {
+						File(context.getExternalFilesDir(null), "display-reconnect-failure.png").outputStream().use {
 							picture.compress(Bitmap.CompressFormat.PNG, 100, it)
 						}
 					}
@@ -3049,9 +3031,7 @@ class DeviceIntegrationTest {
 			external = CapturedDisplay(context) // Exactly the same dimensions and density.
 			assertNotEquals(old, external.id)
 			shell("am display move-stack ${rootId()} ${external.id}")
-			shell(
-				"am start --display ${external.id} --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity",
-			)
+			shell("am start --display ${external.id} --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
 			awaitNative("The retained task must reopen as a freeform window") { "mWindowingMode=freeform" in stack() }
 			shell("am task resize ${taskId()} 40 70 1140 810")
 			verify(external, token)
@@ -3061,9 +3041,7 @@ class DeviceIntegrationTest {
 			shell("pm uninstall $name")
 			external?.close()
 			settings.forEach { (key, value) ->
-				if (value ==
-					"null"
-				) {
+				if (value == "null") {
 					shell("settings delete global $key")
 				} else {
 					shell("settings put global $key '$value'")
@@ -3075,16 +3053,14 @@ class DeviceIntegrationTest {
 	@Test fun freeformResizingAndDisplayReconnectionRetainThePageAndRefreshItsViewport() {
 		Assume.assumeTrue(Build.VERSION.SDK_INT >= 30)
 		val name = "io.github.ulysseszh.pwainstaller.integrationwindows"
-		val app =
-			WebApp().apply {
-				set("baseUrl", fixture.url("/"))
-				set("packageName", name)
-				manifest().put("start_url", fixture.url("/window-sizing"))
-				validate()
-			}
-		val settings =
-			listOf("enable_freeform_support", "force_resizable_activities", "overlay_display_devices")
-				.associateWith { shell("settings get global $it").trim() }
+		val app = WebApp().apply {
+			set("baseUrl", fixture.url("/"))
+			set("packageName", name)
+			manifest().put("start_url", fixture.url("/window-sizing"))
+			validate()
+		}
+		val settings = listOf("enable_freeform_support", "force_resizable_activities", "overlay_display_devices")
+			.associateWith { shell("settings get global $it").trim() }
 		val displays = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
 		val service = instrumentation.uiAutomation.serviceInfo
 		val oldFlags = service.flags
@@ -3107,15 +3083,10 @@ class DeviceIntegrationTest {
 				repeat(node.childCount) { index -> node.getChild(index)?.let { find(it)?.let { bounds -> return bounds } } }
 				return null
 			}
-			return instrumentation.uiAutomation.windowsOnAllDisplays[display]
-				.orEmpty()
-				.firstNotNullOfOrNull { it.root?.let(::find) }
+			return instrumentation.uiAutomation.windowsOnAllDisplays[display].orEmpty().firstNotNullOfOrNull { it.root?.let(::find) }
 		}
 
-		fun verifyViewport(
-			display: Int,
-			token: String,
-		) {
+		fun verifyViewport(display: Int, token: String) {
 			var debug = ""
 			try {
 				awaitNative("CSS viewport must fill the WebView after a window/display change on $display") {
@@ -3124,9 +3095,7 @@ class DeviceIntegrationTest {
 					val bounds =
 						webBounds(display) ?: if (display != 0) {
 							Regex("bounds=\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]").find(stack())?.let { match ->
-								match.groupValues
-									.drop(1)
-									.map(String::toInt)
+								match.groupValues.drop(1).map(String::toInt)
 									.let { android.graphics.Rect(it[0], it[1], it[2], it[3]) }
 							}
 						} else {
@@ -3161,8 +3130,7 @@ class DeviceIntegrationTest {
 			instrumentation.uiAutomation.serviceInfo = service
 			shell("am start --windowingMode 5 -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
 			awaitNative("The document must load inside a real freeform window") {
-				fixture.viewportStates.isNotEmpty() &&
-					"mWindowingMode=freeform" in stack()
+				fixture.viewportStates.isNotEmpty() && "mWindowingMode=freeform" in stack()
 			}
 			val token = fixture.viewportStates.last().getString("token")
 			verifyViewport(0, token)
@@ -3181,9 +3149,8 @@ class DeviceIntegrationTest {
 			shell("settings put global overlay_display_devices 1280x720/160")
 			var external = -1
 			awaitNative("A secondary display must be created") {
-				external =
-					displays.displays.firstOrNull { it.displayId !in existing }?.displayId ?: -1
-				; external >= 0
+				external = displays.displays.firstOrNull { it.displayId !in existing }?.displayId ?: -1
+				external >= 0
 			}
 			shell("am display move-stack ${stackId()} $external")
 			awaitNative("The activity must move to the secondary display") { "displayId=$external " in stack() }
@@ -3209,9 +3176,7 @@ class DeviceIntegrationTest {
 		} finally {
 			shell("pm uninstall $name")
 			settings.forEach { (key, value) ->
-				if (value ==
-					"null"
-				) {
+				if (value == "null") {
 					shell("settings delete global $key")
 				} else {
 					shell("settings put global $key '$value'")
@@ -3229,42 +3194,18 @@ class DeviceIntegrationTest {
 		var session: String? = null
 
 		fun night(dark: Boolean) {
-			shell(
-				"cmd uimode night ${if (dark) {
-					"yes"
-				} else {
-					"no"
-				}}",
-			)
+			shell("cmd uimode night ${if (dark) { "yes" } else { "no" }}")
 		}
 
-		fun verify(
-			case: String,
-			dark: Boolean,
-			token: String? = null,
-			changes: Int = 0,
-		): JSONObject {
+		fun verify(case: String, dark: Boolean, token: String? = null, changes: Int = 0): JSONObject {
 			var latest: JSONObject? = null
 			try {
-				awaitNative(
-					"$case must report ${if (dark) {
-						"dark"
-					} else {
-						"light"
-					}} in both CSS and matchMedia",
-					timeout = 20000,
-				) {
+				awaitNative("$case must report ${if (dark) { "dark" } else { "light" }} in both CSS and matchMedia", timeout = 20000) {
 					latest = fixture.colorSchemeStates.lastOrNull { it.optString("case") == case }
 					latest?.let { state ->
 						state.optBoolean("ready") && state.getBoolean("dark") == dark && state.getBoolean("light") != dark &&
 							state.getBoolean("observedDark") == dark &&
-							state.getString("color") == (
-								if (dark) {
-									"rgb(211, 222, 233)"
-								} else {
-									"rgb(11, 22, 33)"
-								}
-							) &&
+							state.getString("color") == (if (dark) { "rgb(211, 222, 233)" } else { "rgb(11, 22, 33)" }) &&
 							state.getInt("changes") >= changes
 					} == true
 				}
@@ -3280,10 +3221,7 @@ class DeviceIntegrationTest {
 			return state
 		}
 
-		fun toggle(
-			case: String,
-			expectedRequests: Int,
-		) {
+		fun toggle(case: String, expectedRequests: Int) {
 			val initial = verify(case, true)
 			val token = initial.getString("token")
 			night(false)
@@ -3299,24 +3237,14 @@ class DeviceIntegrationTest {
 		try {
 			for ((case, name) in packages) {
 				val path = "/color-scheme?case=$case"
-				val app =
-					WebApp().apply {
-						set("baseUrl", fixture.url("/"))
-						set("packageName", name)
-						manifest().put(
-							"display",
-							if (case ==
-								"toolbar"
-							) {
-								"browser"
-							} else {
-								"standalone"
-							},
-						)
-						set("adblockRules", "")
-						manifest().put("start_url", fixture.url(path))
-						validate()
-					}
+				val app = WebApp().apply {
+					set("baseUrl", fixture.url("/"))
+					set("packageName", name)
+					manifest().put("display", if (case == "toolbar") { "browser" } else { "standalone" })
+					set("adblockRules", "")
+					manifest().put("start_url", fixture.url(path))
+					validate()
+				}
 				val apk = ApkBuilder.build(context, app)
 				install(apk)
 				apk.delete()
@@ -3335,12 +3263,11 @@ class DeviceIntegrationTest {
 			}
 			// The temporary browser shares the same WebView configuration path.
 			night(true)
-			val app =
-				WebApp().apply {
-					set("baseUrl", fixture.url("/color-scheme?case=temporary"))
-					set("adblockRules", "")
-					validate()
-				}
+			val app = WebApp().apply {
+				set("baseUrl", fixture.url("/color-scheme?case=temporary"))
+				set("adblockRules", "")
+				validate()
+			}
 			session = LoginSessions.begin(context, app.s("key"))
 			context.startActivity(LoginSessions.intent(context, app, session!!).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 			toggle("temporary", 1)
@@ -3360,62 +3287,25 @@ class DeviceIntegrationTest {
 		val darkFallback = Color.rgb(139, 213, 202)
 		val names = listOf("plain", "toolbar").associateWith { "io.github.ulysseszh.pwainstaller.integrationpagetheme$it" }
 
-		fun verify(
-			name: String,
-			toolbar: Boolean,
-			theme: Int,
-			pageBackground: Int = background,
-		) {
+		fun verify(name: String, toolbar: Boolean, theme: Int, pageBackground: Int = background) {
 			var debug = "no progress bar"
 			try {
-				awaitNative(
-					"Progress${if (toolbar) {
-						", toolbar and status"
-					} else {
-						""
-					}} must use the current page theme, retaining the background-based status without a toolbar",
-				) {
+				awaitNative("Progress${if (toolbar) { ", toolbar and status" } else { "" }} must use the current page theme, retaining the background-based status without a toolbar") {
 					val nodes = activeNativeNodes().filter { it.packageName?.toString() == name }
-					val progress =
-						nodes
-							.firstOrNull { it.className?.toString() == "android.widget.ProgressBar" && it.isVisibleToUser }
-							?.let { android.graphics.Rect().also(it::getBoundsInScreen) } ?: run {
+					val progress = nodes.firstOrNull { it.className?.toString() == "android.widget.ProgressBar" && it.isVisibleToUser }
+						?.let { android.graphics.Rect().also(it::getBoundsInScreen) } ?: run {
 							debug = "no progress bar; nodes=" + nodes.map { "${it.className}:${it.text}" } + "; paths=" + fixture.requestedPaths.takeLast(8)
 							return@awaitNative false
 						}
 					val image = instrumentation.uiAutomation.takeScreenshot() ?: return@awaitNative false
 					try {
-						fun pixel(
-							x: Int,
-							y: Int,
-						) = image.getPixel(x, y) and 0xffffff
+						fun pixel(x: Int, y: Int) = image.getPixel(x, y) and 0xffffff
 						val tinted = pixel(progress.left + 2, progress.centerY()) == (theme and 0xffffff)
-						val statusHeight =
-							progress.top -
-								if (toolbar) {
-									(64 * context.resources.displayMetrics.density).toInt()
-								} else {
-									0
-								}
+						val statusHeight = progress.top - if (toolbar) { (64 * context.resources.displayMetrics.density).toInt() } else { 0 }
 						val sampledStatus = pixel(image.width / 2, (statusHeight / 2).coerceAtLeast(1))
-						val status =
-							sampledStatus == (
-								(
-									if (toolbar) {
-										theme
-									} else {
-										pageBackground
-									}
-								) and 0xffffff
-							)
-						debug =
-							"progress=$progress tint=${pixel(
-								progress.left + 2,
-								progress.centerY(),
-							).toString(16)} expected=${(theme and 0xffffff).toString(16)} status=${sampledStatus.toString(16)} toolbar=${pixel(
-								2,
-								progress.top - 8,
-							).toString(16)}"
+						val status = sampledStatus == ((if (toolbar) { theme } else { pageBackground }) and 0xffffff)
+						debug = "progress=$progress tint=${pixel(progress.left + 2, progress.centerY()).toString(16)}"
+						debug += " expected=${(theme and 0xffffff).toString(16)} status=${sampledStatus.toString(16)} toolbar=${pixel(2, progress.top - 8).toString(16)}"
 						tinted && status && (!toolbar || pixel(2, progress.top - 8) == (theme and 0xffffff))
 					} finally {
 						image.recycle()
@@ -7166,13 +7056,12 @@ class DeviceIntegrationTest {
 		val name = "io.github.ulysseszh.pwainstaller.integrationfullscreen"
 		val immersiveConfirmation = shell("settings get secure immersive_mode_confirmations").trim()
 		shell("settings put secure immersive_mode_confirmations confirmed")
-		val app =
-			WebApp().apply {
-				set("baseUrl", fixture.url("/"))
-				set("packageName", name)
-				manifest().put("start_url", fixture.url("/fullscreen-canvas"))
-				validate()
-			}
+		val app = WebApp().apply {
+			set("baseUrl", fixture.url("/"))
+			set("packageName", name)
+			manifest().put("start_url", fixture.url("/fullscreen-canvas"))
+			validate()
+		}
 
 		fun fullSize(state: JSONObject) =
 			kotlin.math.abs(state.getDouble("width") - state.getDouble("screenWidth")) <= 2 &&
@@ -7181,10 +7070,7 @@ class DeviceIntegrationTest {
 		fun awaitState(predicate: (JSONObject) -> Boolean): JSONObject {
 			val deadline = System.currentTimeMillis() + 15000
 			while (System.currentTimeMillis() < deadline) {
-				fixture.fullscreenStates
-					.lastOrNull()
-					?.takeIf(predicate)
-					?.let { return it }
+				fixture.fullscreenStates.lastOrNull()?.takeIf(predicate)?.let { return it }
 				Thread.sleep(100)
 			}
 			throw AssertionError("Unexpected fullscreen viewport: ${fixture.fullscreenStates.lastOrNull()}")

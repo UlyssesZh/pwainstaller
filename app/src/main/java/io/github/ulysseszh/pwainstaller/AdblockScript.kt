@@ -3,6 +3,7 @@ package io.github.ulysseszh.pwainstaller
 import io.github.ulysseszh.pwainstaller.core.AdblockRules
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Build only the helpers and scriptlet implementations required by this web app's snapshot. */
 object AdblockScript {
@@ -169,22 +170,16 @@ object AdblockScript {
 				val args = arguments(rule.body)?.takeIf { it.isNotEmpty() } ?: return null
 				val name = args.first()
 				val definition = definitions[name] ?: return null
-				val excluded =
-					scriptExceptions[name]
-						.orEmpty()
-						.filter { (other, _) ->
-							other.size <= args.size && other.indices.all { other[it] == args[it] }
-						}.map { it.second }
-				return Output(
-					JSONObject()
-						.put("domains", rule.domains)
-						.put("name", name)
-						.put("args", JSONArray(args.drop(1)))
-						.put("exceptions", JSONArray(excluded)),
-					true,
-					name,
-					definition,
-				)
+				val excluded = scriptExceptions[name]
+					.orEmpty()
+					.filter { (other, _) -> other.size <= args.size && other.indices.all { other[it] == args[it] } }
+					.map { it.second }
+				return Output(JSONObject {
+					put("domains", rule.domains)
+					put("name", name)
+					put("args", JSONArray(args.drop(1)))
+					put("exceptions", JSONArray(excluded))
+				}, true, name, definition)
 			}
 			val byBody = cssExceptions[rule.operator].orEmpty()
 			val exceptions = byBody[rule.body].orEmpty()
@@ -196,57 +191,42 @@ object AdblockScript {
 				}
 			val isStyle = '$' in rule.operator
 			val needsExtended = '?' in rule.operator || extendedSelector.containsMatchIn(rule.body)
-			return Output(
-				JSONObject()
-					.put("domains", rule.domains)
-					.put("selector", rule.body)
-					.put("style", isStyle)
-					.put("extended", needsExtended)
-					.put(
-						"css",
-						if (isStyle) {
-							rule.body
-						} else {
-							"${rule.body} { display: none !important; }"
-						},
-					).put("exceptions", JSONArray(excluded.map { it.value.domains })),
-				extended = needsExtended,
-			)
+			return Output(JSONObject {
+				put("domains", rule.domains)
+				put("selector", rule.body)
+				put("style", isStyle)
+				put("extended", needsExtended)
+				put("css", if (isStyle) { rule.body } else { "${rule.body} { display: none !important; }" })
+				put("exceptions", JSONArray(excluded.map { it.value.domains }))
+			}, extended = needsExtended)
 		}
-		val completed =
-			java.util.concurrent.atomic
-				.AtomicInteger()
+		val completed = AtomicInteger()
 
-		fun batch(
-			from: Int,
-			until: Int,
-		): List<Output> =
-			(from until until).mapNotNull { index ->
-				val output = compileRule(blocking[index])
-				report(30 + completed.incrementAndGet() * 55 / blocking.size)
-				output
-			}
-		val outputs =
-			if (workerCount > 1 && blocking.size >= 1024) {
-				val middle = blocking.size / 2
-				val pending = workers.submit(java.util.concurrent.Callable { batch(middle, blocking.size) })
-				try {
-					batch(0, middle) + pending.get()
-				} finally {
-					if (!pending.isDone) {
-						pending.cancel(true)
-					}
+		fun batch(from: Int, until: Int): List<Output> = (from until until).mapNotNull { index ->
+			val output = compileRule(blocking[index])
+			report(30 + completed.incrementAndGet() * 55 / blocking.size)
+			output
+		}
+		val outputs = if (workerCount > 1 && blocking.size >= 1024) {
+			val middle = blocking.size / 2
+			val pending = workers.submit(java.util.concurrent.Callable { batch(middle, blocking.size) })
+			try {
+				batch(0, middle) + pending.get()
+			} finally {
+				if (!pending.isDone) {
+					pending.cancel(true)
 				}
-			} else {
-				batch(0, blocking.size)
 			}
-		for (output in outputs) {
-			if (output.script) {
-				scripts.put(output.value)
-				functions[requireNotNull(output.name)] = requireNotNull(output.function)
+		} else {
+			batch(0, blocking.size)
+		}
+		for ((value, script, name, function, extended1) in outputs) {
+			if (script) {
+				scripts.put(value)
+				functions[requireNotNull(name)] = requireNotNull(function)
 			} else {
-				css.put(output.value)
-				extended = extended || output.extended
+				css.put(value)
+				extended = extended || extended1
 			}
 		}
 		report(90)
@@ -260,64 +240,36 @@ object AdblockScript {
 			.asSequence()
 			.filter { it.startsWith("@@") }
 			.mapNotNull(AdblockRules::network)
-			.filter {
-				it.exception && ("document" in it.types || it.switches.isNotEmpty())
-			}.forEach { rule ->
-				val pattern =
-					quotedPattern.replace(rule.regex.pattern) { match ->
-						match.groupValues[1]
-							.map { char ->
-								if (char in "^$\\.*+?()[]{}|") {
-									"\\$char"
-								} else {
-									char.toString()
-								}
-							}.joinToString("")
-					}
-				documentExceptions.put(
-					JSONObject()
-						.put("pattern", pattern)
-						.put("anchor", rule.domainAnchor)
-						.put("domains", rule.domains.replace('|', ','))
-						.put(
-							"flags",
-							if (RegexOption.IGNORE_CASE in rule.regex.options) {
-								"i"
-							} else {
-								""
-							},
-						).put(
-							"switches",
-							JSONArray(
-								if ("document" in rule.types) {
-									listOf("elemhide", "jsinject")
-								} else {
-									rule.switches.toList()
-								},
-							),
-						),
-				)
+			.filter { it.exception && ("document" in it.types || it.switches.isNotEmpty()) }
+			.forEach { rule ->
+				val pattern = quotedPattern.replace(rule.regex.pattern) { match ->
+					match.groupValues[1].map { char -> if (char in "^$\\.*+?()[]{}|") { "\\$char" } else { char.toString() } }.joinToString("")
+				}
+				documentExceptions.put(JSONObject {
+					put("pattern", pattern)
+					put("anchor", rule.domainAnchor)
+					put("domains", rule.domains.replace('|', ','))
+					put("flags", if (RegexOption.IGNORE_CASE in rule.regex.options) { "i" } else { "" })
+					put("switches", JSONArray(if ("document" in rule.types) { listOf("elemhide", "jsinject") } else { rule.switches.toList() }))
+				})
 			}
 		report(95)
-		val runner =
-			asset(
-				"adguard/runner.js",
-			).replace("__PWA_DOCUMENT_EXCEPTIONS__", documentExceptions.toString())
-				.replace("__PWA_COSMETIC_RULES__", css.toString())
-				.replace("__PWA_SCRIPTLET_RULES__", scripts.toString())
-				.replace(
-					"__PWA_SCRIPTLET_FUNCTIONS__",
-					functions.entries.joinToString(",\n", "var scriptlets = {\n", "\n};") { (name, code) -> "${JSONObject.quote(name)}: $code" },
-				)
-		val libraries =
-			buildString {
-				if (libraryNeeded) {
-					append(asset("adguard/polyfills.js")).append('\n')
-				}
-				if (extended) {
-					append(asset("adguard/extended-css.js")).append('\n')
-				}
+		val runner = asset("adguard/runner.js")
+			.replace("__PWA_DOCUMENT_EXCEPTIONS__", documentExceptions.toString())
+			.replace("__PWA_COSMETIC_RULES__", css.toString())
+			.replace("__PWA_SCRIPTLET_RULES__", scripts.toString())
+			.replace(
+				"__PWA_SCRIPTLET_FUNCTIONS__",
+				functions.entries.joinToString(",\n", "var scriptlets = {\n", "\n};") { (name, code) -> "${JSONObject.quote(name)}: $code" },
+			)
+		val libraries = buildString {
+			if (libraryNeeded) {
+				append(asset("adguard/polyfills.js")).append('\n')
 			}
+			if (extended) {
+				append(asset("adguard/extended-css.js")).append('\n')
+			}
+		}
 		// Old WebViews may retain JS globals injected into their initial about:blank page.
 		val script =
 			"""
@@ -333,14 +285,13 @@ object AdblockScript {
 				}
 			})();
 			""".trimIndent()
-		val result =
-			linkedMapOf("assets/adblock.js" to script.toByteArray()).apply {
-				if (libraryNeeded) {
-					put("assets/licenses/adguard.txt", asset("adguard/ADGUARD-LICENSE").toByteArray())
-					put("assets/licenses/core-js.txt", asset("adguard/CORE-JS-LICENSE").toByteArray())
-					put("assets/licenses/NOTICE.txt", asset("adguard/NOTICE.txt").toByteArray())
-				}
+		val result = linkedMapOf("assets/adblock.js" to script.toByteArray()).apply {
+			if (libraryNeeded) {
+				put("assets/licenses/adguard.txt", asset("adguard/ADGUARD-LICENSE").toByteArray())
+				put("assets/licenses/core-js.txt", asset("adguard/CORE-JS-LICENSE").toByteArray())
+				put("assets/licenses/NOTICE.txt", asset("adguard/NOTICE.txt").toByteArray())
 			}
+		}
 		report(100)
 		return result
 	}

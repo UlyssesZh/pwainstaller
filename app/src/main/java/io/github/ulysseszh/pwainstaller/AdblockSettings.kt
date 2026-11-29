@@ -7,6 +7,7 @@ import io.github.ulysseszh.pwainstaller.core.PackageNames
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
+import androidx.core.content.edit
 
 /** Global downloads are a source for defaults; saved web-app rules are independent snapshots. */
 object AdblockSettings {
@@ -87,11 +88,13 @@ object AdblockSettings {
 		if (urls(context) == value && hours(context) == hours) {
 			return
 		}
-		val editor = prefs(context).edit().putString("urls", value).putLong("hours", hours)
-		if (parseUrls(urls(context)) != sources) {
-			editor.putLong("updated", 0)
+		prefs(context).edit {
+			putString("urls", value)
+			putLong("hours", hours)
+			if (parseUrls(urls(context)) != sources) {
+				putLong("updated", 0)
+			}
 		}
-		editor.apply()
 		schedule(context)
 	}
 
@@ -126,7 +129,7 @@ object AdblockSettings {
 				cacheRevision++
 				staged.forEach { (part, destination) -> check(part.renameTo(destination)) { "Cannot save filter list" } }
 				if (parseUrls(urls(context)) == sources) {
-					check(prefs(context).edit().putLong("updated", System.currentTimeMillis()).commit())
+					prefs(context).checkCommit { putLong("updated", System.currentTimeMillis()) }
 				}
 			}
 		} finally {

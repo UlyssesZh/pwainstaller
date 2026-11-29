@@ -1,6 +1,7 @@
 package io.github.ulysseszh.pwainstaller
 
 import android.content.Context
+import androidx.core.content.edit
 
 object BuildSettings {
 	const val MAX_BUILDERS = 16
@@ -17,11 +18,7 @@ object BuildSettings {
 		count: Int,
 	) {
 		require(count in 1..MAX_BUILDERS)
-		context
-			.getSharedPreferences("installation", 0)
-			.edit()
-			.putInt("builders", count)
-			.apply()
+		context.getSharedPreferences("installation", 0).edit { putInt("builders", count) }
 		BuildJobs.configure(count)
 	}
 }

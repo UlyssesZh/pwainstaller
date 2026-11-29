@@ -4,11 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import com.caverock.androidsvg.SVG
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.zip.CRC32
+import androidx.core.graphics.scale
+import androidx.core.graphics.createBitmap
 
 /** Raster previews plus original scalable artwork; native launcher resources use PNGs. */
 object IconData {
@@ -133,35 +136,49 @@ object IconData {
 		return bytes
 	}
 
-	private data class Normalized(
-		val preview: String,
-		val source: ByteArray? = null,
-	)
-
-	fun entry(
-		bytes: ByteArray,
-		source: String,
-		purpose: String = "any",
-	): org.json.JSONObject {
-		val normalized = normalized(bytes)
-		return org.json
-			.JSONObject()
-			.put("src", source)
-			.put("data", normalized.preview)
-			.put("purpose", purposes(purpose).joinToString(" "))
-			.apply {
-				if (normalized.source != null) {
-					put("type", "image/svg+xml")
-					put("sizes", "any")
-					put("sourceData", Base64.getEncoder().encodeToString(normalized.source))
-				} else {
-					put("type", "image/png")
-					put("sizes", sizes(normalized.preview))
-				}
+	private data class Normalized(val preview: String, val source: ByteArray? = null) {
+		override fun equals(other: Any?): Boolean {
+			if (this === other) {
+				return true
 			}
+			if (javaClass != other?.javaClass) {
+				return false
+			}
+			other as Normalized
+			if (preview != other.preview) {
+				return false
+			}
+			if (!source.contentEquals(other.source)) {
+				return false
+			}
+			return true
+		}
+
+		override fun hashCode(): Int {
+			var result = preview.hashCode()
+			result = 31 * result + (source?.contentHashCode() ?: 0)
+			return result
+		}
 	}
 
-	fun source(icon: org.json.JSONObject): ByteArray? {
+	fun entry(bytes: ByteArray, source: String, purpose: String = "any"): JSONObject {
+		val normalized = normalized(bytes)
+		return JSONObject {
+			put("src", source)
+			put("data", normalized.preview)
+			put("purpose", purposes(purpose).joinToString(" "))
+			if (normalized.source != null) {
+				put("type", "image/svg+xml")
+				put("sizes", "any")
+				put("sourceData", Base64.getEncoder().encodeToString(normalized.source))
+			} else {
+				put("type", "image/png")
+				put("sizes", sizes(normalized.preview))
+			}
+		}
+	}
+
+	fun source(icon: JSONObject): ByteArray? {
 		if (!icon.has("sourceData")) {
 			return null
 		}
@@ -175,34 +192,16 @@ object IconData {
 		return SVG.getFromInputStream(bytes.inputStream())
 	}
 
-	fun validate(icon: org.json.JSONObject) {
+	fun validate(icon: JSONObject) {
 		decode(icon.getString("data"))
 		source(icon)?.let { svg(it) }
-		icon.put(
-			"sizes",
-			if (scalable(icon)) {
-				"any"
-			} else {
-				sizes(icon.getString("data"))
-			},
-		)
-		icon.put(
-			"type",
-			if (scalable(icon)) {
-				"image/svg+xml"
-			} else {
-				"image/png"
-			},
-		)
+		icon.put("sizes", if (scalable(icon)) { "any" } else { sizes(icon.getString("data")) })
+		icon.put("type", if (scalable(icon)) { "image/svg+xml" } else { "image/png" })
 	}
 
-	fun render(
-		icon: org.json.JSONObject,
-		size: Int,
-	): ByteArray =
-		source(icon)?.let { bytes ->
-			decode(encode(renderSvg(bytes, size)))
-		} ?: decode(icon.getString("data"))
+	fun render(icon: JSONObject, size: Int): ByteArray = source(icon)?.let { bytes ->
+		decode(encode(renderSvg(bytes, size)))
+	} ?: decode(icon.getString("data"))
 
 	/** Rasterize SVGs locally; no scripts or external resource resolver are involved. */
 	fun normalize(bytes: ByteArray): String = normalized(bytes).preview
@@ -237,13 +236,7 @@ object IconData {
 				bounds.inSampleSize = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 1024)
 				val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)) { "Cannot decode icon" }
 				val ratio = minOf(1f, 1024f / maxOf(bitmap.width, bitmap.height))
-				val scaled =
-					Bitmap.createScaledBitmap(
-						bitmap,
-						maxOf(1, (bitmap.width * ratio).toInt()),
-						maxOf(1, (bitmap.height * ratio).toInt()),
-						true,
-					)
+				val scaled = bitmap.scale(maxOf(1, (bitmap.width * ratio).toInt()), maxOf(1, (bitmap.height * ratio).toInt()))
 				if (scaled !== bitmap) {
 					bitmap.recycle()
 				}
@@ -265,7 +258,7 @@ object IconData {
 		}
 		svg.setDocumentWidth("100%")
 		svg.setDocumentHeight("100%")
-		return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also {
+		return createBitmap(size, size).also {
 			try {
 				svg.renderToCanvas(Canvas(it))
 			} catch (error: Exception) {

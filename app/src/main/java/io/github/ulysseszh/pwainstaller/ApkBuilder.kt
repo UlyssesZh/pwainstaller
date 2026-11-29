@@ -121,13 +121,12 @@ object ApkBuilder {
 		config.put(
 			"userContent",
 			org.json.JSONArray(
-				userFiles.mapIndexed { index, entry ->
-					JSONObject()
-						.put("marker", UserContentFiles.marker(entry))
-						.put("asset", "user-content/$index.js")
-						.put("name", entry.name)
-						.put("kind", entry.kind.name)
-				},
+				userFiles.mapIndexed { index, entry -> JSONObject {
+					put("marker", UserContentFiles.marker(entry))
+					put("asset", "user-content/$index.js")
+					put("name", entry.name)
+					put("kind", entry.kind.name)
+				} },
 			),
 		)
 		try {
@@ -296,31 +295,12 @@ object ApkBuilder {
 								repeat(app.icons().length()) { index ->
 									val icon = app.icons().getJSONObject(index)
 									val vector = icon.has("sourceData")
-									put(
-										JSONObject()
-											.put(
-												"src",
-												"icons/$index.${if (vector) {
-													"svg"
-												} else {
-													"png"
-												}}",
-											).put(
-												"sizes",
-												if (vector) {
-													"any"
-												} else {
-													IconData.sizes(icon.getString("data"))
-												},
-											).put(
-												"type",
-												if (vector) {
-													"image/svg+xml"
-												} else {
-													"image/png"
-												},
-											).put("purpose", icon.optString("purpose", "any")),
-									)
+									put(JSONObject {
+										put("src", "icons/$index.${if (vector) { "svg" } else { "png" }}")
+										put("sizes", if (vector) { "any" } else { IconData.sizes(icon.getString("data")) })
+										put("type", if (vector) { "image/svg+xml" } else { "image/png" })
+										put("purpose", icon.optString("purpose", "any"))
+									})
 								}
 							},
 						)

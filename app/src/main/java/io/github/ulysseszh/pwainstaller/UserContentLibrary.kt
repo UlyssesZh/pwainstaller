@@ -50,9 +50,7 @@ object UserContentLibrary {
 		context: Context,
 		files: List<UserContentFiles.Entry>,
 	) {
-		val data = JSONObject()
-		UserContentFiles.put(data, files)
-		val bytes = data.toString().toByteArray(Charsets.UTF_8)
+		val bytes = JSONObject().also { UserContentFiles.put(it, files) }.toString().toByteArray(Charsets.UTF_8)
 		require(bytes.size <= 64 * 1024 * 1024) { "The user file library exceeds 64 MiB" }
 		val file = file(context)
 		val output = file.startWrite()

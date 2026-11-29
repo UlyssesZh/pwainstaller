@@ -1,5 +1,6 @@
 package io.github.ulysseszh.pwainstaller
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
@@ -17,11 +18,7 @@ class ActivityResultTestHost : Screen() {
 		launchForResult(Intent(this, ActivityResultTestTarget::class.java), 91)
 	}
 
-	override fun onExternalActivityResult(
-		code: Int,
-		result: Int,
-		data: Intent?,
-	) {
+	override fun onExternalActivityResult(code: Int, result: Int, data: Intent?) {
 		if (code == 91 && result == RESULT_OK) {
 			received = data?.getStringExtra("payload")
 			deliveries++
@@ -30,6 +27,7 @@ class ActivityResultTestHost : Screen() {
 }
 
 class ActivityResultTestTarget : Activity() {
+	@SuppressLint("SetTextI18n")
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
 		setContentView(TextView(this).apply { text = "Activity result check" })

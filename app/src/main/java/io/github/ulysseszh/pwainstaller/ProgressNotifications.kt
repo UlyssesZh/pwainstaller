@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.edit
 
 object ProgressNotifications {
 	const val BUILDS = "apk-builds"
@@ -83,7 +84,7 @@ object ProgressNotifications {
 		}
 		val prefs = activity.getSharedPreferences("build-notifications", 0)
 		if (!prefs.getBoolean("asked", false)) {
-			prefs.edit().putBoolean("asked", true).apply()
+			prefs.edit { putBoolean("asked", true) }
 			activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 222)
 		}
 	}

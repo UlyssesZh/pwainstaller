@@ -36,9 +36,7 @@ class InstallReceiver : BroadcastReceiver() {
 				} else if (status != PackageInstaller.STATUS_FAILURE_CONFLICT || !InstallCoordinator.signatureRejected(context, token)) {
 					InstallCoordinator.fail(context, token, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
 				}
-			} catch (
-				error: Exception,
-			) {
+			} catch (error: Exception) {
 				runCatching { InstallCoordinator.fail(context, token, error.toString()) }
 			} finally {
 				BuildService.signal(context)

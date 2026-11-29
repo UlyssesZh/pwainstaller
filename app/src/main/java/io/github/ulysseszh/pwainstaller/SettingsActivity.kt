@@ -3,6 +3,7 @@ package io.github.ulysseszh.pwainstaller
 import android.content.Intent
 import android.os.Bundle
 import android.widget.TextView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import io.github.ulysseszh.pwainstaller.core.PackageNames
 import org.json.JSONObject
@@ -386,13 +387,13 @@ class SettingsActivity : Screen() {
 			require(storeType in listOf("PKCS12", "JKS", "BKS")) { "Use PKCS12, JKS, or BKS" }
 			val identity = SigningKeys.load(candidate, storeType, keyAlias, storePass, keyPass)
 			val destination = File(filesDir, "custom-${UUID.randomUUID()}.store")
-			val config =
-				JSONObject()
-					.put("file", destination.name)
-					.put("type", storeType)
-					.put("alias", keyAlias)
-					.put("storePassword", storePass)
-					.put("keyPassword", keyPass)
+			val config = JSONObject {
+				put("file", destination.name)
+				put("type", storeType)
+				put("alias", keyAlias)
+				put("storePassword", storePass)
+				put("keyPassword", keyPass)
+			}
 			val hash = PackageNames.digest("SHA-256", identity.certificates.first().encoded)
 			try {
 				candidate.copyTo(destination)
@@ -417,11 +418,7 @@ class SettingsActivity : Screen() {
 		})
 	}
 
-	override fun onExternalActivityResult(
-		code: Int,
-		result: Int,
-		data: Intent?,
-	) {
+	override fun onExternalActivityResult(code: Int, result: Int, data: Intent?) {
 		if (code in listOf(56, 57)) {
 			val uri = data?.data
 			if (result != RESULT_OK || uri == null) {
@@ -444,11 +441,10 @@ class SettingsActivity : Screen() {
 					loadSigningKey()
 					showFilterStatus()
 					if (pending > 0) {
-						com.google.android.material.dialog
-							.MaterialAlertDialogBuilder(this)
-							.setMessage(getString(R.string.backup_pending_profiles, pending))
-							.setPositiveButton(android.R.string.ok, null)
-							.show()
+						MaterialAlertDialogBuilder(this).apply {
+							setMessage(getString(R.string.backup_pending_profiles, pending))
+							setPositiveButton(android.R.string.ok, null)
+						}.show()
 					} else {
 						toast(R.string.imported)
 					}

@@ -3,6 +3,7 @@ package io.github.ulysseszh.pwainstaller
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.ulysseszh.pwainstaller.core.DataArchive
+import io.github.ulysseszh.pwainstaller.core.FilterSources
 import io.github.ulysseszh.pwainstaller.core.PackageNames
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,110 +23,55 @@ object FullBackup {
 	}
 
 	private fun encode(prefs: SharedPreferences): JSONObject =
-		JSONObject().apply {
+		JSONObject {
 			prefs.all.forEach { (key, value) ->
-				val type =
-					when (value) {
-						is String -> {
-							"string"
-						}
-
-						is Boolean -> {
-							"boolean"
-						}
-
-						is Int -> {
-							"int"
-						}
-
-						is Long -> {
-							"long"
-						}
-
-						is Float -> {
-							"float"
-						}
-
-						is Set<*> -> {
-							"set"
-						}
-
-						else -> {
-							error("Unknown preference type")
-						}
-					}
-				put(
-					key,
-					JSONObject().put("type", type).put(
-						"value",
-						if (value is Set<*>) {
-							JSONArray(value.toList())
-						} else {
-							value
-						},
-					),
-				)
+				val type = when (value) {
+					is String -> "string"
+					is Boolean -> "boolean"
+					is Int -> "int"
+					is Long -> "long"
+					is Float -> "float"
+					is Set<*> -> "set"
+					else -> error("Unknown preference type")
+				}
+				put(key, JSONObject {
+					put("type", type)
+					put("value", if (value is Set<*>) { JSONArray(value.toList()) } else { value })
+				})
 			}
 		}
 
-	private fun apply(
-		prefs: SharedPreferences,
-		data: JSONObject,
-	) {
-		val edit = prefs.edit().clear()
-		data.keys().forEach { key ->
-			val item = data.getJSONObject(key)
-			when (item.getString("type")) {
-				"string" -> {
-					edit.putString(key, item.getString("value"))
-				}
-
-				"boolean" -> {
-					edit.putBoolean(key, item.getBoolean("value"))
-				}
-
-				"int" -> {
-					edit.putInt(key, item.getInt("value"))
-				}
-
-				"long" -> {
-					edit.putLong(key, item.getLong("value"))
-				}
-
-				"float" -> {
-					edit.putFloat(key, item.getDouble("value").toFloat())
-				}
-
-				"set" -> {
-					edit.putStringSet(key, item.getJSONArray("value").let { array -> (0 until array.length()).map(array::getString).toSet() })
-				}
-
-				else -> {
-					error("Invalid preference type")
+	private fun apply(prefs: SharedPreferences, data: JSONObject) {
+		prefs.checkCommit("Cannot restore settings") {
+			clear()
+			data.keys().forEach { key ->
+				val item = data.getJSONObject(key)
+				when (item.getString("type")) {
+					"string" -> putString(key, item.getString("value"))
+					"boolean" -> putBoolean(key, item.getBoolean("value"))
+					"int" -> putInt(key, item.getInt("value"))
+					"long" -> putLong(key, item.getLong("value"))
+					"float" -> putFloat(key, item.getDouble("value").toFloat())
+					"set" -> putStringSet(key, item.getJSONArray("value").let { array -> (0 until array.length()).map(array::getString).toSet() })
+					else -> error("Invalid preference type")
 				}
 			}
 		}
-		check(edit.commit()) { "Cannot restore settings" }
 	}
 
 	private fun settings(context: Context) =
-		JSONObject().put("signing", SigningKeys.settings(context)).put(
-			"preferences",
-			JSONObject().apply {
+		JSONObject {
+			put("signing", SigningKeys.settings(context))
+			put("preferences", JSONObject {
 				File(context.applicationInfo.dataDir, "shared_prefs")
 					.listFiles()
 					.orEmpty()
-					.filter {
-						it.extension == "xml" &&
-							it.nameWithoutExtension in preferenceNames
-					}.forEach { put(it.nameWithoutExtension, encode(context.getSharedPreferences(it.nameWithoutExtension, 0))) }
-			},
-		)
+					.filter { it.extension == "xml" && it.nameWithoutExtension in preferenceNames }
+					.forEach { put(it.nameWithoutExtension, encode(context.getSharedPreferences(it.nameWithoutExtension, 0))) }
+			})
+		}
 
-	fun export(
-		context: Context,
-		output: OutputStream,
-	) {
+	fun export(context: Context, output: OutputStream) {
 		idle(context)
 		val stage = File(context.cacheDir, "backup-export-${UUID.randomUUID()}").apply { check(mkdirs()) }
 		try {
@@ -142,24 +88,19 @@ object FullBackup {
 					} else {
 						Profiles.export(context, name, profile)
 					}
-					profiles.put(JSONObject().put("packageName", name).put("file", relative))
+					profiles.put(JSONObject {
+						put("packageName", name)
+						put("file", relative)
+					})
 				}
 			}
 			val config = settings(context)
 			File(stage, "settings.json").writeText(config.toString())
-			File(stage, "metadata.json").writeText(
-				JSONObject()
-					.put("format", 1)
-					.put(
-						"apps",
-						JSONArray(
-							apps.map {
-								it.data
-							},
-						),
-					).put("profiles", profiles)
-					.toString(),
-			)
+			File(stage, "metadata.json").writeText(JSONObject {
+				put("format", 1)
+				put("apps", JSONArray(apps.map { it.data }))
+				put("profiles", profiles)
+			}.toString())
 			val store = File(context.filesDir, config.getJSONObject("signing").getString("file"))
 			require(store.canonicalFile.parentFile == context.filesDir.canonicalFile)
 			store.copyTo(File(stage, "keystore.store"))
@@ -184,12 +125,11 @@ object FullBackup {
 		}
 	}
 
-	private fun entryLimit(name: String) =
-		if (name.startsWith("profiles/")) {
-			512L * 1024 * 1024
-		} else {
-			64L * 1024 * 1024
-		}
+	private fun entryLimit(name: String) = if (name.startsWith("profiles/")) {
+		512L * 1024 * 1024
+	} else {
+		64L * 1024 * 1024
+	}
 
 	private fun validatePreferences(prefs: JSONObject) {
 		prefs.keys().forEach { name ->
@@ -198,48 +138,21 @@ object FullBackup {
 			values.keys().forEach { key ->
 				val item = values.getJSONObject(key)
 				val value = item.get("value")
-				require(
-					when (item.getString("type")) {
-						"string" -> {
-							value is String
-						}
-
-						"boolean" -> {
-							value is Boolean
-						}
-
-						"int" -> {
-							value is Number && value.toLong() in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() &&
-								value.toDouble() == value.toLong().toDouble()
-						}
-
-						"long" -> {
-							value is Number && value.toDouble() == value.toLong().toDouble()
-						}
-
-						"float" -> {
-							value is Number && value.toDouble().toFloat().isFinite()
-						}
-
-						"set" -> {
-							value is JSONArray && (0 until value.length()).all { value.get(it) is String }
-						}
-
-						else -> {
-							false
-						}
-					},
-				) { "Invalid setting value" }
+				require(when (item.getString("type")) {
+					"string" ->  value is String
+					"boolean" -> value is Boolean
+					"int" -> value is Number && value.toLong() in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && value.toDouble() == value.toLong().toDouble()
+					"long" -> value is Number && value.toDouble() == value.toLong().toDouble()
+					"float" -> value is Number && value.toDouble().toFloat().isFinite()
+					"set" -> value is JSONArray && (0 until value.length()).all { value.get(it) is String }
+					else -> false
+				}) { "Invalid setting value" }
 			}
 
-			fun value(
-				key: String,
-				type: String,
-			): Any? =
-				values.optJSONObject(key)?.let {
-					require(it.getString("type") == type)
-					it.get("value")
-				}
+			fun value(key: String, type: String): Any? = values.optJSONObject(key)?.let {
+				require(it.getString("type") == type)
+				it.get("value")
+			}
 			when (name) {
 				"appearance" -> {
 					value("layout", "string")?.let { require(it in setOf("list", "tiles")) }
@@ -258,10 +171,7 @@ object FullBackup {
 				}
 
 				"adblock" -> {
-					value("urls", "string")?.let { urls ->
-						io.github.ulysseszh.pwainstaller.core.FilterSources
-							.enabled(urls as String)
-					}
+					value("urls", "string")?.let { urls -> FilterSources.enabled(urls as String) }
 					value("hours", "long")?.let { require((it as Number).toLong().let { hours -> hours == 0L || hours in 1..8760 }) }
 					value("updated", "long")?.let { require((it as Number).toLong() >= 0) }
 				}
@@ -269,33 +179,24 @@ object FullBackup {
 		}
 	}
 
-	private fun atomicCopy(
-		source: File,
-		target: File,
-	) {
+	private fun atomicCopy(source: File, target: File) {
 		check(target.parentFile!!.mkdirs() || target.parentFile!!.isDirectory)
 		val file = android.util.AtomicFile(target)
 		val output = file.startWrite()
 		try {
 			source.inputStream().use { DataArchive.copy(it, output) }
 			file.finishWrite(output)
-		} catch (
-			failure: Exception,
-		) {
+		} catch (failure: Exception) {
 			file.failWrite(output)
 			throw failure
 		}
 	}
 
-	private fun allowed(name: String) =
-		name in setOf("pwa-backup-v1", "metadata.json", "settings.json", "keystore.store", "user-content.json") ||
-			name.matches(Regex("profiles/[0-9a-f]{64}\\.zip|filters/[0-9a-f]{64}\\.txt"))
+	private fun allowed(name: String) = name in setOf("pwa-backup-v1", "metadata.json", "settings.json", "keystore.store", "user-content.json") ||
+		name.matches(Regex("profiles/[0-9a-f]{64}\\.zip|filters/[0-9a-f]{64}\\.txt"))
 
 	/** Returns the count of profiles retained for the next reinstall or retry. */
-	fun restore(
-		context: Context,
-		input: InputStream,
-	): Int {
+	fun restore(context: Context, input: InputStream): Int {
 		idle(context)
 		val stage = File(context.cacheDir, "backup-import-${UUID.randomUUID()}").apply { check(mkdirs()) }
 		try {
@@ -323,11 +224,7 @@ object FullBackup {
 					}
 				}
 			}
-			require(
-				setOf("pwa-backup-v1", "metadata.json", "settings.json", "keystore.store").all {
-					it in names
-				},
-			) { "Not a complete PWA Installer backup" }
+			require(setOf("pwa-backup-v1", "metadata.json", "settings.json", "keystore.store").all { it in names }) { "Not a complete PWA Installer backup" }
 			val metadata = JSONObject(File(stage, "metadata.json").readText())
 			require(metadata.getInt("format") == 1)
 			val entries = metadata.getJSONArray("apps")
@@ -374,10 +271,7 @@ object FullBackup {
 			val previousLibrary = UserContentLibrary.load(context)
 			val replaced = mutableListOf<Pair<File, File?>>()
 
-			fun replace(
-				source: File,
-				target: File,
-			) {
+			fun replace(source: File, target: File) {
 				val old = target.takeIf(File::isFile)?.let { existing -> File(stage, "previous-${replaced.size}").also { existing.copyTo(it) } }
 				replaced.add(target to old)
 				atomicCopy(source, target)
@@ -399,9 +293,7 @@ object FullBackup {
 				SigningKeys.save(context, previous.getJSONObject("signing"))
 				UserContentLibrary.replace(context, previousLibrary)
 				replaced.asReversed().forEach { (target, old) ->
-					if (old ==
-						null
-					) {
+					if (old == null) {
 						android.util.AtomicFile(target).delete()
 					} else {
 						atomicCopy(old, target)
@@ -419,9 +311,7 @@ object FullBackup {
 				val profile = profiles.getJSONObject(index)
 				val name = profile.getString("packageName")
 				val target = InstallCoordinator.restoredProfile(context, name)
-				if (Packages.installed(context, name) &&
-					runCatching { Profiles.import(context, name, target) }.isSuccess
-				) {
+				if (Packages.installed(context, name) && runCatching { Profiles.import(context, name, target) }.isSuccess) {
 					target.delete()
 				} else {
 					pending++

@@ -11,17 +11,15 @@ import java.util.UUID
 class WebApp {
 	@JvmField val data: JSONObject
 	constructor() {
-		data =
-			JSONObject()
-				.put("key", UUID.randomUUID().toString())
-				.put("useManifest", true)
-				.put(
-					"install",
-					true,
-				).put("webViewDebugging", false)
-				.put("useNotchAreas", true)
-				.put("icon", IconData.default)
-				.put("manifest", JSONObject())
+		data = JSONObject{
+			put("key", UUID.randomUUID().toString())
+			put("useManifest", true)
+			put("install", true)
+			put("webViewDebugging", false)
+			put("useNotchAreas", true)
+			put("icon", IconData.default)
+			put("manifest", JSONObject())
+		}
 	}
 	constructor(source: JSONObject) {
 		data = JSONObject(source.toString())
@@ -61,10 +59,7 @@ class WebApp {
 
 	fun b(key: String): Boolean = data.optBoolean(key, key != "webViewDebugging")
 
-	fun set(
-		key: String,
-		value: Any,
-	) {
+	fun set(key: String, value: Any) {
 		data.put(key, value)
 	}
 
@@ -81,10 +76,7 @@ class WebApp {
 			val icon = icons().getJSONObject(iconIndex)
 			val position = icon.optInt("manifestIndex", -1)
 			val indexed = sources.optJSONObject(position)?.takeIf { resolved(it) == icon.optString("src") }
-			val source =
-				indexed ?: (0 until sources.length())
-					.mapNotNull { sources.optJSONObject(it) }
-					.singleOrNull { resolved(it) == icon.optString("src") }
+			val source = indexed ?: (0 until sources.length()).mapNotNull { sources.optJSONObject(it) }.singleOrNull { resolved(it) == icon.optString("src") }
 			if (source != null) {
 				icon.put("purpose", IconData.purposes(source.optString("purpose", "any")).joinToString(" "))
 			}
@@ -114,44 +106,25 @@ class WebApp {
 		val overrides = manifest().optJSONArray("display_override")
 		return DisplayMode.resolve(
 			manifest().optString("display"),
-			if (overrides == null) {
-				emptyList()
-			} else {
-				(0 until overrides.length()).map { overrides.optString(it) }
-			},
+			if (overrides == null) { emptyList() } else { (0 until overrides.length()).map { overrides.optString(it) } },
 		)
 	}
 
 	fun name(): String = name(data)
 
 	companion object {
-		fun name(data: JSONObject): String =
-			data.getJSONObject("manifest").let { manifest ->
-				manifest.optString("name", manifest.optString("short_name", URI(data.optString("baseUrl", "")).host ?: ""))
-			}
+		fun name(data: JSONObject): String = data.getJSONObject("manifest").let { manifest ->
+			manifest.optString("name", manifest.optString("short_name", URI(data.optString("baseUrl", "")).host ?: ""))
+		}
 	}
 
 	/** Rules are stored separately so the metadata row fits Android's cursor window. */
 	fun metadataForStorage(): String {
-		val metadata =
-			JSONObject()
-				.apply {
-					data.keys().forEach { key ->
-						when {
-							key == "adblockRules" -> {
-								put(key, "")
-							}
-
-							UserContentFiles.Kind.entries.any { it.key == key } -> {
-								put(key, JSONArray())
-							}
-
-							else -> {
-								put(key, data.get(key))
-							}
-						}
-					}
-				}.toString()
+		val metadata = JSONObject { data.keys().forEach { key -> when {
+			key == "adblockRules" -> put(key, "")
+			UserContentFiles.Kind.entries.any { it.key == key } -> put(key, JSONArray())
+			else -> put(key, data.get(key))
+		} } }.toString()
 		require(metadata.toByteArray(Charsets.UTF_8).size <= 1536 * 1024) { "Metadata excluding filter rules exceeds 1.5 MiB; remove some icons" }
 		return metadata
 	}
@@ -169,10 +142,7 @@ class WebApp {
 		UserContentFiles.validate(data)
 		ManifestFetcher.headers(s("headers"))
 		for (key in listOf("darkThemeColor", "darkBackgroundColor")) {
-			require(
-				s(key).isBlank() || io.github.ulysseszh.pwainstaller.core.CssColors
-					.parse(s(key)) != null,
-			) { "Invalid dark mode color" }
+			require(s(key).isBlank() || io.github.ulysseszh.pwainstaller.core.CssColors.parse(s(key)) != null) { "Invalid dark mode color" }
 		}
 		validateIdentity()
 		val manifest = manifest()

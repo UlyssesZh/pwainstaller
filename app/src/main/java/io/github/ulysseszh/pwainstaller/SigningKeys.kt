@@ -2,10 +2,8 @@ package io.github.ulysseszh.pwainstaller
 
 import android.content.Context
 import android.os.Build
-import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import io.github.ulysseszh.pwainstaller.core.PackageNames
 import org.bouncycastle.asn1.pkcs.EncryptedPrivateKeyInfo
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
@@ -39,11 +37,7 @@ object SigningKeys {
 	@Synchronized fun settings(context: Context): JSONObject {
 		val encrypted = context.getSharedPreferences("signing", 0).getString("settings", null)
 		if (encrypted != null) {
-			val plain =
-				cachedSettings?.takeIf { it.first == encrypted }?.second ?: decrypt(context, encrypted).also {
-					cachedSettings = encrypted to it
-				}
-			return JSONObject(plain)
+			return JSONObject(cachedSettings?.takeIf { it.first == encrypted }?.second ?: decrypt(context, encrypted).also { cachedSettings = encrypted to it })
 		}
 		val file = File(context.filesDir, "default.p12")
 		if (file.exists()) {
@@ -54,11 +48,14 @@ object SigningKeys {
 		val before = Date(System.currentTimeMillis() - 86400000L)
 		val after = Date(System.currentTimeMillis() + 50L * 365 * 86400000L)
 		val name = X500Principal("CN=PWA Installer")
-		val cert =
-			JcaX509CertificateConverter().setProvider(provider).getCertificate(
-				JcaX509v3CertificateBuilder(name, BigInteger(128, SecureRandom()), before, after, name, pair.public)
-					.build(JcaContentSignerBuilder("SHA256withRSA").setProvider(provider).build(pair.private)),
-			)
+		val cert = JcaX509CertificateConverter().setProvider(provider).getCertificate(JcaX509v3CertificateBuilder(
+			name,
+			BigInteger(128, SecureRandom()),
+			before,
+			after,
+			name,
+			pair.public,
+		).build(JcaContentSignerBuilder("SHA256withRSA").setProvider(provider).build(pair.private)))
 		val store =
 			KeyStore.getInstance("PKCS12", provider).apply {
 				load(null as InputStream?, password.toCharArray())
@@ -66,13 +63,13 @@ object SigningKeys {
 			}
 		val temporary = File(context.filesDir, "default.p12.tmp")
 		temporary.outputStream().use { store.store(it, password.toCharArray()) }
-		val config =
-			JSONObject()
-				.put("file", file.name)
-				.put("type", "PKCS12")
-				.put("alias", "pwa")
-				.put("storePassword", password)
-				.put("keyPassword", password)
+		val config = JSONObject {
+			put("file", file.name)
+			put("type", "PKCS12")
+			put("alias", "pwa")
+			put("storePassword", password)
+			put("keyPassword", password)
+		}
 		save(context, config)
 		if (!temporary.renameTo(file)) {
 			throw IOException("Cannot persist default key")
@@ -80,18 +77,10 @@ object SigningKeys {
 		return config
 	}
 
-	@Synchronized fun save(
-		context: Context,
-		settings: JSONObject,
-	) {
+	@Synchronized fun save(context: Context, settings: JSONObject) {
 		val plain = settings.toString()
 		val encrypted = encrypt(context, plain)
-		if (!context
-				.getSharedPreferences("signing", 0)
-				.edit()
-				.putString("settings", encrypted)
-				.commit()
-		) {
+		if (!context.getSharedPreferences("signing", 0).commit { putString("settings", encrypted) }) {
 			throw IOException("Cannot save signing settings")
 		}
 		cachedSettings = encrypted to plain
@@ -103,17 +92,16 @@ object SigningKeys {
 		val file = File(context.filesDir, config.getString("file"))
 		val stamp = "${context.filesDir}:$config:${file.length()}:${file.lastModified()}"
 		cachedIdentity?.takeIf { it.first == stamp && file.isFile }?.let { return it.second }
-		return load(file, config.getString("type"), config.getString("alias"), config.getString("storePassword"), config.getString("keyPassword"))
-			.also { cachedIdentity = stamp to it }
+		return load(
+			file,
+			config.getString("type"),
+			config.getString("alias"),
+			config.getString("storePassword"),
+			config.getString("keyPassword"),
+		).also { cachedIdentity = stamp to it }
 	}
 
-	@JvmStatic fun load(
-		file: File,
-		type: String,
-		alias: String,
-		storePassword: String,
-		keyPassword: String,
-	): Identity {
+	@JvmStatic fun load(file: File, type: String, alias: String, storePassword: String, keyPassword: String): Identity {
 		val identity =
 			if (type == "JKS") {
 				readJks(file, alias, storePassword, keyPassword)
@@ -121,20 +109,12 @@ object SigningKeys {
 				val store = KeyStore.getInstance(type, provider)
 				file.inputStream().use { store.load(it, storePassword.toCharArray()) }
 				val key = store.getKey(alias, keyPassword.toCharArray()) as? PrivateKey ?: throw GeneralSecurityException("Alias has no private key")
-				val chain =
-					store.getCertificateChain(alias)?.takeIf { it.isNotEmpty() } ?: throw GeneralSecurityException("Missing signing certificate")
+				val chain = store.getCertificateChain(alias)?.takeIf { it.isNotEmpty() } ?: throw GeneralSecurityException("Missing signing certificate")
 				Identity(key, chain.map { it as X509Certificate })
 			}
 		val algorithm = identity.key.algorithm
 		require(algorithm == "RSA" || algorithm == "EC") { "Use an RSA or EC signing key" }
-		val proof =
-			Signature.getInstance(
-				if (algorithm == "RSA") {
-					"SHA256withRSA"
-				} else {
-					"SHA256withECDSA"
-				},
-			)
+		val proof = Signature.getInstance(if (algorithm == "RSA") { "SHA256withRSA" } else { "SHA256withECDSA" })
 		val challenge = ByteArray(32).also { SecureRandom().nextBytes(it) }
 		proof.initSign(identity.key)
 		proof.update(challenge)
@@ -149,12 +129,7 @@ object SigningKeys {
 
 	private fun passwordBytes(password: String) = password.toByteArray(Charsets.UTF_16BE)
 
-	private fun readJks(
-		file: File,
-		alias: String,
-		storePassword: String,
-		keyPassword: String,
-	): Identity {
+	private fun readJks(file: File, alias: String, storePassword: String, keyPassword: String): Identity {
 		val bytes = file.inputStream().use { ManifestFetcher.read(it, 16 * 1024 * 1024) }
 		if (bytes.size < 32) {
 			throw IOException("Invalid JKS")
@@ -163,11 +138,7 @@ object SigningKeys {
 		digest.update(passwordBytes(storePassword))
 		digest.update("Mighty Aphrodite".toByteArray(Charsets.UTF_8))
 		digest.update(bytes, 0, bytes.size - 20)
-		if (!MessageDigest.isEqual(
-				digest.digest(),
-				bytes.copyOfRange(bytes.size - 20, bytes.size),
-			)
-		) {
+		if (!MessageDigest.isEqual(digest.digest(), bytes.copyOfRange(bytes.size - 20, bytes.size))) {
 			throw GeneralSecurityException("Wrong store password or corrupt JKS")
 		}
 		DataInputStream(ByteArrayInputStream(bytes, 0, bytes.size - 20)).use { input ->
@@ -193,18 +164,15 @@ object SigningKeys {
 						if (certCount !in 1..100) {
 							throw IOException("Invalid certificate chain")
 						}
-						val certs =
-							List(certCount) {
-								if (version == 2) {
-									input.readUTF()
-								}
-								CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(block(input))) as X509Certificate
+						val certs = List(certCount) {
+							if (version == 2) {
+								input.readUTF()
 							}
+							CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(block(input))) as X509Certificate
+						}
 						if (entryAlias.equals(alias, true)) {
 							val info = EncryptedPrivateKeyInfo.getInstance(encrypted)
-							if (info.encryptionAlgorithm.algorithm.id !=
-								"1.3.6.1.4.1.42.2.17.1.1"
-							) {
+							if (info.encryptionAlgorithm.algorithm.id != "1.3.6.1.4.1.42.2.17.1.1") {
 								throw GeneralSecurityException("Unsupported JKS key protection")
 							}
 							val protectedKey = info.encryptedData
@@ -219,17 +187,12 @@ object SigningKeys {
 								digest.update(password)
 								previous = digest.digest(previous)
 								repeat(minOf(20, plain.size - offset)) { k ->
-									plain[offset + k] =
-										(protectedKey[20 + offset + k].toInt() xor previous[k].toInt()).toByte()
+									plain[offset + k] = (protectedKey[20 + offset + k].toInt() xor previous[k].toInt()).toByte()
 								}
 							}
 							digest.reset()
 							digest.update(password)
-							if (!MessageDigest.isEqual(
-									digest.digest(plain),
-									protectedKey.copyOfRange(protectedKey.size - 20, protectedKey.size),
-								)
-							) {
+							if (!MessageDigest.isEqual(digest.digest(plain), protectedKey.copyOfRange(protectedKey.size - 20, protectedKey.size))) {
 								throw GeneralSecurityException("Wrong key password")
 							}
 							return Identity(KeyFactory.getInstance(certs.first().publicKey.algorithm).generatePrivate(PKCS8EncodedKeySpec(plain)), certs)
@@ -243,9 +206,7 @@ object SigningKeys {
 						block(input)
 					}
 
-					else -> {
-						throw IOException("Invalid JKS entry")
-					}
+					else -> throw IOException("Invalid JKS entry")
 				}
 			}
 		}
@@ -266,19 +227,14 @@ object SigningKeys {
 			val end = Calendar.getInstance().apply { add(Calendar.YEAR, 50) }
 			val generator = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore")
 			if (Build.VERSION.SDK_INT >= 23) {
-				generator.initialize(
-					KeyGenParameterSpec
-						.Builder(
-							WRAP_ALIAS,
-							KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-						).setKeySize(2048)
-						.setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1)
-						.setCertificateSubject(X500Principal("CN=PWA Installer Settings"))
-						.setCertificateSerialNumber(BigInteger.ONE)
-						.setCertificateNotBefore(Date())
-						.setCertificateNotAfter(end.time)
-						.build(),
-				)
+				generator.initialize(KeyGenParameterSpec(WRAP_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT) {
+					setKeySize(2048)
+					setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1)
+					setCertificateSubject(X500Principal("CN=PWA Installer Settings"))
+					setCertificateSerialNumber(BigInteger.ONE)
+					setCertificateNotBefore(Date())
+					setCertificateNotAfter(end.time)
+				})
 			} else {
 				initializeLegacyWrappingKey(generator, context, end.time)
 			}
@@ -289,57 +245,40 @@ object SigningKeys {
 
 	// API 21–22 predate KeyGenParameterSpec; existing wrapping keys remain valid.
 	@Suppress("DEPRECATION")
-	private fun initializeLegacyWrappingKey(
-		generator: KeyPairGenerator,
-		context: Context,
-		end: Date,
-	) {
-		generator.initialize(
-			android.security.KeyPairGeneratorSpec
-				.Builder(context)
-				.setAlias(WRAP_ALIAS)
-				.setSubject(X500Principal("CN=PWA Installer Settings"))
-				.setSerialNumber(BigInteger.ONE)
-				.setStartDate(Date())
-				.setEndDate(end)
-				.setKeySize(2048)
-				.build(),
-		)
+	private fun initializeLegacyWrappingKey(generator: KeyPairGenerator, context: Context, end: Date) {
+		generator.initialize(KeyPairGeneratorSpec(context) {
+			setAlias(WRAP_ALIAS)
+			setSubject(X500Principal("CN=PWA Installer Settings"))
+			setSerialNumber(BigInteger.ONE)
+			setStartDate(Date())
+			setEndDate(end)
+			setKeySize(2048)
+		})
 	}
 
-	private fun encrypt(
-		context: Context,
-		plain: String,
-	): String {
+	private fun encrypt(context: Context, plain: String): String {
 		val random = SecureRandom()
 		val key = ByteArray(32).also(random::nextBytes)
 		val iv = ByteArray(12).also(random::nextBytes)
-		val aes =
-			Cipher
-				.getInstance(
-					"AES/GCM/NoPadding",
-				).apply { init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv)) }
-		val rsa =
-			Cipher.getInstance("RSA/ECB/PKCS1Padding").apply {
-				init(Cipher.ENCRYPT_MODE, wrappingStore(context).getCertificate(WRAP_ALIAS).publicKey)
-			}
+		val aes = Cipher.getInstance("AES/GCM/NoPadding").apply {
+			init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+		}
+		val rsa = Cipher.getInstance("RSA/ECB/PKCS1Padding").apply {
+			init(Cipher.ENCRYPT_MODE, wrappingStore(context).getCertificate(WRAP_ALIAS).publicKey)
+		}
 		return listOf(rsa.doFinal(key), iv, aes.doFinal(plain.toByteArray(Charsets.UTF_8))).joinToString(":", transform = ::b64)
 	}
 
-	private fun decrypt(
-		context: Context,
-		encrypted: String,
-	): String {
+	private fun decrypt(context: Context, encrypted: String): String {
 		val parts = encrypted.split(':')
 		if (parts.size != 3) {
 			throw GeneralSecurityException("Invalid encrypted settings")
 		}
 		val rsa = Cipher.getInstance("RSA/ECB/PKCS1Padding").apply { init(Cipher.DECRYPT_MODE, wrappingStore(context).getKey(WRAP_ALIAS, null)) }
 		val key = rsa.doFinal(Base64.decode(parts[0], 0))
-		val aes =
-			Cipher.getInstance("AES/GCM/NoPadding").apply {
-				init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, Base64.decode(parts[1], 0)))
-			}
+		val aes = Cipher.getInstance("AES/GCM/NoPadding").apply {
+			init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, Base64.decode(parts[1], 0)))
+		}
 		return aes.doFinal(Base64.decode(parts[2], 0)).toString(Charsets.UTF_8)
 	}
 
