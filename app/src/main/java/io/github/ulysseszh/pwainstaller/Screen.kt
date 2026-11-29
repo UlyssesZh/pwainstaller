@@ -172,53 +172,37 @@ abstract class Screen : AppCompatActivity() {
 		showError(error, null)
 	}
 
-	fun buildError(
-		error: Throwable,
-		key: String,
-	) {
+	fun buildError(error: Throwable, key: String) {
 		showError(error, key)
 	}
 
-	private fun showError(
-		error: Throwable,
-		key: String?,
-	) {
+	private fun showError(error: Throwable, key: String?) {
 		if (isFinishing || isDestroyed) {
 			return
 		}
-		val dialog =
-			MaterialAlertDialogBuilder(this)
-				.setTitle(R.string.error_title)
-				.setMessage(getString(R.string.error_detail, getString(R.string.action_failed), error.message ?: error.toString()))
-				.setPositiveButton(android.R.string.ok, null)
-		if (key != null) {
-			dialog.setNeutralButton(R.string.view_build_logs) { _, _ -> BuildLogActivity.open(this, key) }
-		}
-		if (key != null && SaveJobs.recoveryFile(this, key)?.isFile == true) {
-			dialog.setNegativeButton(R.string.edit_app) { _, _ ->
-				startActivity(android.content.Intent(this, EditorActivity::class.java).putExtra("saveDraft", key))
+		AlertDialog(this) {
+			setTitle(R.string.error_title)
+			setMessage(getString(R.string.error_detail, getString(R.string.action_failed), error.message ?: error.toString()))
+			setPositiveButton(android.R.string.ok, null)
+			if (key != null) {
+				setNeutralButton(R.string.view_build_logs) { _, _ -> BuildLogActivity.open(context, key) }
+			}
+			if (key != null && SaveJobs.recoveryFile(context, key)?.isFile == true) {
+				setNegativeButton(R.string.edit_app) { _, _ ->
+					startActivity(Intent(context, EditorActivity::class.java).putExtra("saveDraft", key))
+				}
 			}
 		}
-		dialog.show()
 	}
 
 	protected fun setBusy(value: Boolean) {
 		busy = value
-		progress?.visibility =
-			if (value) {
-				View.VISIBLE
-			} else {
-				View.GONE
-			}
+		progress?.visibility = if (value) { View.VISIBLE } else { View.GONE }
 	}
 
 	protected open val workExecutor: java.util.concurrent.Executor get() = InstallerApplication.worker
 
-	protected fun <T> fetchWork(
-		task: ((FetchProgress) -> Unit) -> T,
-		result: (T) -> Unit,
-		failure: (Throwable) -> Unit = ::error,
-	) {
+	protected fun <T> fetchWork(task: ((FetchProgress) -> Unit) -> T, result: (T) -> Unit, failure: (Throwable) -> Unit = ::error) {
 		if (busy) {
 			return
 		}
@@ -251,11 +235,7 @@ abstract class Screen : AppCompatActivity() {
 		super.onDestroy()
 	}
 
-	fun <T> work(
-		task: () -> T,
-		result: (T) -> Unit,
-		failure: (Throwable) -> Unit = ::error,
-	) {
+	fun <T> work(task: () -> T, result: (T) -> Unit, failure: (Throwable) -> Unit = ::error) {
 		if (busy) {
 			return
 		}

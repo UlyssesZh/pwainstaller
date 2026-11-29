@@ -1,12 +1,16 @@
 package io.github.ulysseszh.pwainstaller
 
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.security.KeyPairGeneratorSpec
 import android.security.keystore.KeyGenParameterSpec
 import androidx.annotation.RequiresApi
+import androidx.appcompat.app.AlertDialog
+import androidx.core.app.NotificationCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.json.JSONObject
 import kotlin.apply
 
@@ -31,3 +35,11 @@ inline fun KeyPairGeneratorSpec(context: Context, action: KeyPairGeneratorSpec.B
 inline fun JSONObject(action: JSONObject.() -> Unit): JSONObject = JSONObject().apply(action)
 
 inline fun JSONObject(json: String, action: JSONObject.() -> Unit): JSONObject = JSONObject(json).apply(action)
+
+inline fun Notification(context: Context, channelId: String, action: NotificationCompat.Builder.() -> Unit): Notification {
+	return NotificationCompat.Builder(context, channelId).apply(action).build()
+}
+
+inline fun AlertDialog(context: Context, action: MaterialAlertDialogBuilder.() -> Unit): AlertDialog {
+	return MaterialAlertDialogBuilder(context).apply(action).show()
+}

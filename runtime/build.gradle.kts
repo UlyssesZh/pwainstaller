@@ -31,7 +31,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 dependencies {
 	implementation(project(":browser"))
 	implementation(project(":core"))
-	implementation("androidx.core:core:1.13.1")
+	implementation(libs.core)
 }
 
 /** Distinct resources for Android's density selection; APK generation replaces their payloads. */

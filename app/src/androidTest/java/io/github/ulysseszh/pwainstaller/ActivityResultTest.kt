@@ -19,10 +19,7 @@ class ActivityResultTest {
 	private val instrumentation = InstrumentationRegistry.getInstrumentation()
 	private val context = instrumentation.targetContext
 
-	private fun await(
-		message: String,
-		condition: () -> Boolean,
-	) {
+	private fun await(message: String, condition: () -> Boolean) {
 		val deadline = System.currentTimeMillis() + 10000
 		while (System.currentTimeMillis() < deadline) {
 			if (condition()) {
@@ -35,33 +32,26 @@ class ActivityResultTest {
 
 	@Test
 	fun externalActivityResultsReachTheRecreatedCallerOnce() {
-		val original =
-			instrumentation.startActivitySync(
-				Intent(context, ActivityResultTestHost::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-			) as ActivityResultTestHost
+		val original = instrumentation.startActivitySync(
+			Intent(context, ActivityResultTestHost::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+		) as ActivityResultTestHost
 		var target: ActivityResultTestTarget? = null
 		var replacement: ActivityResultTestHost? = null
 		try {
 			instrumentation.runOnMainSync { original.openTarget() }
 			await("The result target must open") {
 				instrumentation.runOnMainSync {
-					target =
-						ActivityLifecycleMonitorRegistry
-							.getInstance()
-							.getActivitiesInStage(Stage.RESUMED)
-							.filterIsInstance<ActivityResultTestTarget>()
-							.singleOrNull()
+					target = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<ActivityResultTestTarget>().singleOrNull()
 				}
 				target != null
 			}
 			instrumentation.runOnMainSync { original.recreate() }
 			await("The caller must be recreated while its result is pending") {
 				instrumentation.runOnMainSync {
-					replacement =
-						listOf(Stage.CREATED, Stage.STARTED, Stage.STOPPED, Stage.PAUSED, Stage.RESUMED)
-							.flatMap { ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(it) }
-							.filterIsInstance<ActivityResultTestHost>()
-							.firstOrNull { it !== original }
+					replacement = listOf(Stage.CREATED, Stage.STARTED, Stage.STOPPED, Stage.PAUSED, Stage.RESUMED)
+						.flatMap { ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(it) }
+						.filterIsInstance<ActivityResultTestHost>()
+						.firstOrNull { it !== original }
 				}
 				replacement != null
 			}

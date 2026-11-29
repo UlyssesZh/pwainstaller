@@ -20,10 +20,11 @@ import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import io.github.ulysseszh.pwainstaller.browser.BrowserCredentials
 import io.github.ulysseszh.pwainstaller.core.BinaryResources
-import io.github.ulysseszh.pwainstaller.core.DataArchive
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.jce.provider.BouncyCastleProvider
@@ -7092,44 +7093,32 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun editingSavesLocallyWithoutFetchingPagesIconsShortcutsOrRules() {
-		val app =
-			WebApp().apply {
-				set("baseUrl", fixture.url("/offline-before/"))
-				set("install", false)
-				set("adblockRules", "127.0.0.1##.saved-rule")
-				validate()
-			}
+		val app = WebApp().apply {
+			set("baseUrl", fixture.url("/offline-before/"))
+			set("install", false)
+			set("adblockRules", "127.0.0.1##.saved-rule")
+			validate()
+		}
 		AppDatabase(context).use { it.save(app) }
-		val editor =
-			instrumentation.startActivitySync(
-				Intent(context, EditorActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("id", app.s("key")),
-			) as EditorActivity
+		val editor = instrumentation.startActivitySync(Intent(
+			context,
+			EditorActivity::class.java
+		).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("id", app.s("key"))) as EditorActivity
 		awaitEditor(editor)
 		try {
 			instrumentation.runOnMainSync {
-				val json =
-					EditorActivity::class.java
-						.getDeclaredField("json")
-						.apply { isAccessible = true }
-						.get(editor) as TextView
-				json.text =
-					app
-						.manifest()
-						.toString()
-						.let(::JSONObject)
-						.put("name", "Offline edit")
-						.put("start_url", fixture.url("/offline-after/"))
-						.put("scope", fixture.url("/"))
-						.put("icons", JSONArray().put(JSONObject().put("src", fixture.url("/edited-icon.svg"))))
-						.put(
-							"shortcuts",
-							JSONArray().put(
-								JSONObject()
-									.put("name", "Offline shortcut")
-									.put("url", fixture.url("/shortcut"))
-									.put("icons", JSONArray().put(JSONObject().put("src", fixture.url("/shortcut-icon.svg")))),
-							),
-						).toString()
+				val json = EditorActivity::class.java.getDeclaredField("json").apply { isAccessible = true }.get(editor) as TextView
+				json.text = JSONObject(app.manifest().toString()) {
+					put("name", "Offline edit")
+					put("start_url", fixture.url("/offline-after/"))
+					put("scope", fixture.url("/"))
+					put("icons", JSONArray().put(JSONObject { put("src", fixture.url("/edited-icon.svg")) }))
+					put("shortcuts", JSONArray().put(JSONObject {
+						put("name", "Offline shortcut")
+						put("url", fixture.url("/shortcut"))
+						put("icons", JSONArray().put(JSONObject { put("src", fixture.url("/shortcut-icon.svg")) }))
+					}))
+				}.toString()
 				views(editor.root).filterIsInstance<TextView>().single { it.text.toString() == context.getString(R.string.apply_json) }.performClick()
 				editor.toolbar.menu.performIdentifierAction(android.R.id.button1, 0)
 			}
@@ -7149,22 +7138,13 @@ class DeviceIntegrationTest {
 			assertEquals("127.0.0.1##.saved-rule", saved.s("adblockRules"))
 			assertEquals(
 				fixture.url("/edited-icon.svg"),
-				saved
-					.manifest()
-					.getJSONArray("icons")
-					.getJSONObject(0)
-					.getString("src"),
+				saved.manifest().getJSONArray("icons").getJSONObject(0).getString("src"),
 			)
 			assertEquals(0, fixture.requestCount.get())
 		} finally {
 			instrumentation.runOnMainSync {
 				editor.finish()
-				androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-					.getInstance()
-					.getActivitiesInStage(
-						androidx.test.runner.lifecycle.Stage.RESUMED,
-					).filterIsInstance<MainActivity>()
-					.forEach { it.finish() }
+				ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().forEach { it.finish() }
 			}
 			AppDatabase(context).use { it.remove(app) }
 		}
@@ -7182,9 +7162,8 @@ class DeviceIntegrationTest {
 			validate()
 		}
 
-		fun fullSize(state: JSONObject) =
-			kotlin.math.abs(state.getDouble("width") - state.getDouble("screenWidth")) <= 2 &&
-				kotlin.math.abs(state.getDouble("height") - state.getDouble("screenHeight")) <= 2
+		fun fullSize(state: JSONObject) = kotlin.math.abs(state.getDouble("width") - state.getDouble("screenWidth")) <= 2 &&
+			kotlin.math.abs(state.getDouble("height") - state.getDouble("screenHeight")) <= 2
 
 		fun awaitState(predicate: (JSONObject) -> Boolean): JSONObject {
 			val deadline = System.currentTimeMillis() + 15000
@@ -7221,9 +7200,8 @@ class DeviceIntegrationTest {
 				if (kotlin.math.abs(point.getDouble("width") - width) > 2) {
 					return@awaitNative false
 				}
-				val view =
-					activeNativeNodes().firstOrNull { it.packageName?.toString() == name && it.className?.toString() == "android.webkit.WebView" }
-						?: return@awaitNative false
+				val view = activeNativeNodes().firstOrNull { it.packageName?.toString() == name && it.className?.toString() == "android.webkit.WebView" }
+					?: return@awaitNative false
 				val bounds = android.graphics.Rect().also(view::getBoundsInScreen)
 				if (bounds.width() <= 0 || bounds.height() <= 0) {
 					return@awaitNative false
@@ -7254,12 +7232,11 @@ class DeviceIntegrationTest {
 				install(apk)
 				apk.delete()
 				shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
-				val before =
-					awaitState {
-						it.optString("token") != previousToken && !it.getBoolean("fullscreen") &&
-							(it.getDouble("screenWidth") > it.getDouble("screenHeight")) == orientation.startsWith("landscape") &&
-							fullSize(it) == (mode == "fullscreen")
-					}
+				val before = awaitState {
+					it.optString("token") != previousToken && !it.getBoolean("fullscreen") &&
+						(it.getDouble("screenWidth") > it.getDouble("screenHeight")) == orientation.startsWith("landscape") &&
+						fullSize(it) == (mode == "fullscreen")
+				}
 				previousToken = before.getString("token")
 				awaitBars(mode != "fullscreen")
 				tapFullscreen(before.getDouble("width"))
@@ -7268,11 +7245,10 @@ class DeviceIntegrationTest {
 				assertTrue(during.toString(), kotlin.math.abs(during.getDouble("canvasHeight") - during.getDouble("screenHeight")) <= 2)
 				assertTrue(during.toString(), kotlin.math.abs(during.getDouble("canvasWidth") - during.getDouble("screenWidth")) <= 2)
 				shell("input keyevent 4")
-				val after =
-					awaitState {
-						!it.getBoolean("fullscreen") && kotlin.math.abs(it.getDouble("width") - before.getDouble("width")) <= 2 &&
-							kotlin.math.abs(it.getDouble("height") - before.getDouble("height")) <= 2
-					}
+				val after = awaitState {
+					!it.getBoolean("fullscreen") && kotlin.math.abs(it.getDouble("width") - before.getDouble("width")) <= 2 &&
+						kotlin.math.abs(it.getDouble("height") - before.getDouble("height")) <= 2
+				}
 				assertEquals("$mode must restore its original window mode", mode == "fullscreen", fullSize(after))
 				awaitBars(mode != "fullscreen")
 				shell("am force-stop $name")
@@ -7289,26 +7265,23 @@ class DeviceIntegrationTest {
 
 	@Test fun continueFloatingButtonAppearsAboveAddAndRecoversAPendingConfirmation() {
 		Assume.assumeTrue(InstallCoordinator.tokens(context).isEmpty() && !ReinstallQueue.has(context))
-		val app =
-			WebApp().apply {
-				set("baseUrl", fixture.url("/"))
-				manifest().put("name", "Pending confirmation fixture")
-				validate()
-			}
-		val main =
-			instrumentation.startActivitySync(
-				Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-			) as MainActivity
+		val app = WebApp().apply {
+			set("baseUrl", fixture.url("/"))
+			manifest().put("name", "Pending confirmation fixture")
+			validate()
+		}
+		val main = instrumentation.startActivitySync(
+			Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+		) as MainActivity
 		var token: String? = null
 
 		fun refresh() {
 			context.sendBroadcast(Intent(InstallReceiver.CHANGED).setPackage(context.packageName))
 		}
 
-		fun continueButton() =
-			views(main.root)
-				.filterIsInstance<com.google.android.material.floatingactionbutton.FloatingActionButton>()
-				.single { it.contentDescription == context.getString(R.string.continue_action) }
+		fun continueButton() = views(main.root)
+			.filterIsInstance<com.google.android.material.floatingactionbutton.FloatingActionButton>()
+			.single { it.contentDescription == context.getString(R.string.continue_action) }
 
 		fun awaitVisibility(expected: Boolean) {
 			val deadline = System.currentTimeMillis() + 10000
@@ -7325,9 +7298,7 @@ class DeviceIntegrationTest {
 			instrumentation.runOnMainSync {
 				assertTrue(
 					(0 until main.toolbar.menu.size()).none {
-						main.toolbar.menu
-							.getItem(it)
-							.title == context.getString(R.string.continue_action)
+						main.toolbar.menu.getItem(it).title == context.getString(R.string.continue_action)
 					},
 				)
 				assertFalse(continueButton().isShown)

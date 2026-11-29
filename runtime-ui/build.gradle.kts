@@ -55,5 +55,5 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 dependencies {
 	implementation(project(":browser"))
 	implementation(project(":core"))
-	implementation("com.google.android.material:material:1.12.0")
+	implementation(libs.material)
 }

@@ -1,17 +1,23 @@
 package io.github.ulysseszh.pwainstaller
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.AtomicFile
+import android.widget.Toast
 import io.github.ulysseszh.pwainstaller.core.ApkProgress
 import io.github.ulysseszh.pwainstaller.core.DataArchive
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import androidx.core.net.toUri
 
 /** Durable journal, including backups retained across signature replacement and process restarts. */
 object InstallCoordinator {
@@ -97,14 +103,12 @@ object InstallCoordinator {
 				header.put(it, plan.get(it))
 			}
 		}
-		header.put(
-			"app",
-			JSONObject()
-				.put("key", app.getString("key"))
-				.put("packageName", app.getString("packageName"))
-				.put("baseUrl", app.optString("baseUrl"))
-				.put("manifest", JSONObject().put("name", WebApp.name(app))),
-		)
+		header.put("app", JSONObject {
+			put("key", app.getString("key"))
+			put("packageName", app.getString("packageName"))
+			put("baseUrl", app.optString("baseUrl"))
+			put("manifest", JSONObject { put("name", WebApp.name(app)) })
+		})
 		atomic(operation(context, token), header.toString().toByteArray(Charsets.UTF_8))
 	}
 
@@ -121,34 +125,29 @@ object InstallCoordinator {
 		check(!operation(context, token).exists()) { "Installation request already exists" }
 		val pendingProfile = loginProfile ?: restoredProfile(context, app.s("packageName")).takeIf(File::isFile)
 		val previousUpdate = runCatching { context.packageManager.getPackageInfo(app.s("packageName"), 0).lastUpdateTime }.getOrDefault(0L)
-		val plan =
-			JSONObject()
-				.put("app", app.data)
-				.put("state", "prepared")
-				.put("owner", process)
-				.put("previousUpdateTime", previousUpdate)
-		if (startRequested) {
-			plan.put("startRequested", true)
-		}
-		if (oldPackage != null) {
-			plan.put("oldPackage", oldPackage)
-		}
-		if (pendingProfile != null) {
-			val folder = File(context.filesDir, "migrations").apply { check(mkdirs() || isDirectory) }
-			val destination = File(folder, "$token-login.zip")
-			pendingProfile.copyTo(destination, overwrite = true)
-			plan.put("loginSnapshot", destination.absolutePath)
-		}
-		write(context, token, plan)
+		write(context, token, JSONObject {
+			put("app", app.data)
+			put("state", "prepared")
+			put("owner", process)
+			put("previousUpdateTime", previousUpdate)
+			if (startRequested) {
+				put("startRequested", true)
+			}
+			if (oldPackage != null) {
+				put("oldPackage", oldPackage)
+			}
+			if (pendingProfile != null) {
+				val folder = File(context.filesDir, "migrations").apply { check(mkdirs() || isDirectory) }
+				val destination = File(folder, "$token-login.zip")
+				pendingProfile.copyTo(destination, overwrite = true)
+				put("loginSnapshot", destination.absolutePath)
+			}
+		})
 		pendingProfile?.delete()
 		return token
 	}
 
-	fun write(
-		context: Context,
-		token: String,
-		plan: JSONObject,
-	) {
+	fun write(context: Context, token: String, plan: JSONObject) {
 		migrate(context)
 		synchronized(lock(token)) { writeFiles(context, token, plan) }
 		if (plan.getString("state") !in listOf("ready", "committed", "confirmation", "installed")) {
@@ -156,10 +155,7 @@ object InstallCoordinator {
 		}
 	}
 
-	fun summary(
-		context: Context,
-		token: String,
-	): JSONObject {
+	fun summary(context: Context, token: String): JSONObject {
 		migrate(context)
 		return synchronized(lock(token)) {
 			android.util
@@ -170,10 +166,7 @@ object InstallCoordinator {
 		}
 	}
 
-	fun authorizeBackground(
-		context: Context,
-		token: String,
-	): JSONObject {
+	fun authorizeBackground(context: Context, token: String): JSONObject {
 		migrate(context)
 		return synchronized(lock(token)) {
 			summary(context, token).also { plan ->
@@ -183,20 +176,13 @@ object InstallCoordinator {
 		}
 	}
 
-	fun read(
-		context: Context,
-		token: String,
-	): JSONObject {
+	fun read(context: Context, token: String): JSONObject {
 		migrate(context)
 		return synchronized(lock(token)) {
 			summary(context, token).also { plan ->
 				plan.put(
 					"app",
-					android.util
-						.AtomicFile(operation(context, token, "-app"))
-						.openRead()
-						.bufferedReader()
-						.use { JSONObject(it.readText()) },
+					AtomicFile(operation(context, token, "-app")).openRead().bufferedReader().use { JSONObject(it.readText()) },
 				)
 			}
 		}
@@ -207,35 +193,23 @@ object InstallCoordinator {
 		return directory(context)
 			.listFiles()
 			.orEmpty()
-			.map {
-				it.name.removeSuffix(".bak")
-			}.filter { it.matches(Regex("[0-9a-f-]{36}\\.json")) }
+			.map { it.name.removeSuffix(".bak") }
+			.filter { it.matches(Regex("[0-9a-f-]{36}\\.json")) }
 			.map { it.removeSuffix(".json") }
 			.distinct()
 	}
 
-	fun interrupted(
-		context: Context,
-		token: String,
-	): Boolean {
+	fun interrupted(context: Context, token: String): Boolean {
 		// A completed operation can be removed after the caller lists its token.
-		val plan =
-			try {
-				summary(context, token)
-			} catch (_: java.io.FileNotFoundException) {
-				return false
-			}
-		if (BuildJobs.forApp(plan.getJSONObject("app").getString("key")) != null) {
+		val plan = try {
+			summary(context, token)
+		} catch (_: java.io.FileNotFoundException) {
 			return false
 		}
-		return when (plan.getString("state")) {
-			"prepared" -> {
-				plan.optBoolean("interrupted") || (plan.optString("owner") != process && !plan.optBoolean("background"))
-			}
+		return BuildJobs.forApp(plan.getJSONObject("app").getString("key")) == null && when (plan.getString("state")) {
+			"prepared" -> plan.optBoolean("interrupted") || (plan.optString("owner") != process && !plan.optBoolean("background"))
 
-			"ready" -> {
-				plan.optBoolean("interrupted")
-			}
+			"ready" -> plan.optBoolean("interrupted")
 
 			"signature_conflict",
 			"backup_failed",
@@ -244,27 +218,17 @@ object InstallCoordinator {
 			"transfer_failed",
 			"awaiting_uninstall",
 			"confirmation",
-			-> {
-				true
-			}
+				-> true
 
-			else -> {
-				false
-			}
+			else -> false
 		}
 	}
 
-	fun interrupt(
-		context: Context,
-		token: String,
-	) {
+	fun interrupt(context: Context, token: String) {
 		write(context, token, summary(context, token).put("interrupted", true))
 	}
 
-	fun ensureEditable(
-		context: Context,
-		app: WebApp,
-	) {
+	fun ensureEditable(context: Context, app: WebApp) {
 		for (token in tokens(context)) {
 			val plan = summary(context, token)
 			if (plan.getJSONObject("app").getString("key") != app.s("key")) {
@@ -297,64 +261,45 @@ object InstallCoordinator {
 		}
 	}
 
-	fun retainProfile(
-		context: Context,
-		packageName: String,
-		archive: File,
-	) {
+	fun retainProfile(context: Context, packageName: String, archive: File) {
 		val target = restoredProfile(context, packageName).apply { check(parentFile!!.mkdirs() || parentFile!!.isDirectory) }
-		val store = android.util.AtomicFile(target)
+		val store = AtomicFile(target)
 		val output = store.startWrite()
 		try {
 			archive.inputStream().use { DataArchive.copy(it, output) }
 			store.finishWrite(output)
-		} catch (
-			failure: Exception,
-		) {
+		} catch (failure: Exception) {
 			store.failWrite(output)
 			throw failure
 		}
 		archive.delete()
 	}
 
-	fun restoredProfile(
-		context: Context,
-		packageName: String,
-	) = File(
+	fun restoredProfile(context: Context, packageName: String) = File(
 		context.filesDir,
 		"restored-profiles/${io.github.ulysseszh.pwainstaller.core.PackageNames.digest("SHA-256", packageName.toByteArray())}.zip",
 	)
 
-	fun start(
-		context: Context,
-		token: String,
-		progress: (ApkProgress) -> Unit = {},
-	) {
+	fun start(context: Context, token: String, progress: (ApkProgress) -> Unit = {}) {
 		prepareApk(context, token, progress)
 		installPrepared(context, token, progress)
 	}
 
-	fun prepareApk(
-		context: Context,
-		token: String,
-		progress: (ApkProgress) -> Unit = {},
-		log: (String) -> Unit = {},
-	) {
+	fun prepareApk(context: Context, token: String, progress: (ApkProgress) -> Unit = {}, log: (String) -> Unit = {}) {
 		val plan = read(context, token)
 		if (plan.getString("state") != "prepared") {
 			return
 		}
 		val app = WebApp(plan.getJSONObject("app"))
-		val apk =
-			plan
-				.optString("apk")
-				.takeIf { it.isNotEmpty() }
-				?.let(::File)
-				?.takeIf { it.isFile }
-				?: ApkBuilder.buildLogged(context, app, progress, log).also {
-					plan.put("apk", it.absolutePath)
-					write(context, token, plan)
-				}
+		val apk = plan
+			.optString("apk")
+			.takeIf { it.isNotEmpty() }
+			?.let(::File)
+			?.takeIf { it.isFile }
+			?: ApkBuilder.buildLogged(context, app, progress, log).also {
+				plan.put("apk", it.absolutePath)
+				write(context, token, plan)
+			}
 		if (Packages.signatureConflict(context, app.s("packageName"), apk)) {
 			plan.put("state", "signature_conflict")
 			write(context, token, plan)
@@ -368,11 +313,7 @@ object InstallCoordinator {
 		write(context, token, plan)
 	}
 
-	fun installPrepared(
-		context: Context,
-		token: String,
-		progress: (ApkProgress) -> Unit = {},
-	): Boolean =
+	fun installPrepared(context: Context, token: String, progress: (ApkProgress) -> Unit = {}): Boolean =
 		synchronized(submission) {
 			installPreparedLocked(context, token) { value ->
 				this.progress[token] = value
@@ -380,21 +321,15 @@ object InstallCoordinator {
 			}
 		}
 
-	private fun installPreparedLocked(
-		context: Context,
-		token: String,
-		progress: (ApkProgress) -> Unit,
-	): Boolean {
+	@SuppressLint("RequestInstallPackagesPolicy")
+	private fun installPreparedLocked(context: Context, token: String, progress: (ApkProgress) -> Unit): Boolean {
 		val plan = read(context, token)
 		if (plan.getString("state") != "ready") {
 			return false
 		}
 		// System confirmation activities must not race each other. APK generation
 		// is independent and can continue for other apps while the user confirms.
-		if (tokens(context).any {
-				it != token && summary(context, it).optString("state") in listOf("committed", "confirmation", "installed")
-			}
-		) {
+		if (tokens(context).any { it != token && summary(context, it).optString("state") in listOf("committed", "confirmation", "installed") }) {
 			return false
 		}
 		BuildService.start(context, WebApp.name(plan.getJSONObject("app")), R.string.build_installing)
@@ -410,23 +345,20 @@ object InstallCoordinator {
 			try {
 				ShizukuInstaller.install(context, apk)
 				installed(context, token)
-			} catch (
-				failure: Exception,
-			) {
+			} catch (failure: Exception) {
 				fail(context, token, failure.message)
 				throw failure
 			}
 			return true
 		}
 		val installer = context.packageManager.packageInstaller
-		val params =
-			PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-				setAppPackageName(app.s("packageName"))
-				setSize(apk.length())
-				if (Build.VERSION.SDK_INT >= 31) {
-					setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
-				}
+		val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+			setAppPackageName(app.s("packageName"))
+			setSize(apk.length())
+			if (Build.VERSION.SDK_INT >= 31) {
+				setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
 			}
+		}
 		val sessionId = installer.createSession(params)
 		try {
 			installer.openSession(sessionId).use { session ->
@@ -449,11 +381,10 @@ object InstallCoordinator {
 				}
 				plan.put("session", sessionId).put("state", "committed")
 				write(context, token, plan)
-				val callback =
-					Intent(
-						context,
-						InstallReceiver::class.java,
-					).setAction("io.github.ulysseszh.pwainstaller.INSTALL").setData(Uri.parse("pwa-install:$token"))
+				val callback = Intent(
+					context,
+					InstallReceiver::class.java,
+				).setAction("io.github.ulysseszh.pwainstaller.INSTALL").setData("pwa-install:$token".toUri())
 				val pending =
 					PendingIntent.getBroadcast(
 						context,
@@ -477,12 +408,7 @@ object InstallCoordinator {
 		return true
 	}
 
-	private fun snapshot(
-		context: Context,
-		token: String,
-		plan: JSONObject,
-		name: String,
-	) {
+	private fun snapshot(context: Context, token: String, plan: JSONObject, name: String) {
 		val directory = File(context.filesDir, "migrations")
 		if (!directory.mkdirs() && !directory.isDirectory) {
 			throw IOException("Cannot create migration directory")
@@ -510,11 +436,7 @@ object InstallCoordinator {
 		}
 	}
 
-	fun replaceSignature(
-		context: Context,
-		token: String,
-		withoutData: Boolean = false,
-	) {
+	fun replaceSignature(context: Context, token: String, withoutData: Boolean = false) {
 		val plan = read(context, token)
 		check(plan.getString("state") in listOf("signature_conflict", "backup_failed")) { "Not awaiting signature replacement" }
 		if (!withoutData && !plan.has("snapshot")) {
@@ -531,10 +453,7 @@ object InstallCoordinator {
 		write(context, token, plan)
 	}
 
-	fun resumeReplacement(
-		context: Context,
-		token: String,
-	) {
+	fun resumeReplacement(context: Context, token: String) {
 		val plan = read(context, token)
 		check(plan.getString("state") in listOf("replacement_uninstall", "replacement_failed"))
 		check(!Packages.installed(context, WebApp(plan.getJSONObject("app")).s("packageName")) || plan.getString("state") == "replacement_failed")
@@ -542,10 +461,7 @@ object InstallCoordinator {
 		write(context, token, plan)
 	}
 
-	fun signatureRejected(
-		context: Context,
-		token: String,
-	): Boolean {
+	fun signatureRejected(context: Context, token: String): Boolean {
 		val plan = read(context, token)
 		val apk = plan.optString("apk").takeIf { it.isNotEmpty() }?.let(::File) ?: return false
 		if (!apk.isFile || !Packages.signatureConflict(context, WebApp(plan.getJSONObject("app")).s("packageName"), apk)) {
@@ -556,18 +472,12 @@ object InstallCoordinator {
 		return true
 	}
 
-	fun installed(
-		context: Context,
-		token: String,
-	) {
+	fun installed(context: Context, token: String) {
 		val plan = read(context, token).put("state", "installed")
 		write(context, token, plan)
 	}
 
-	@Synchronized fun complete(
-		context: Context,
-		token: String,
-	) {
+	@Synchronized fun complete(context: Context, token: String) {
 		val plan = read(context, token)
 		if (plan.getString("state") !in listOf("installed", "transfer_failed")) {
 			return
@@ -576,8 +486,7 @@ object InstallCoordinator {
 		if (plan.has("loginSnapshot") || plan.has("snapshot")) {
 			try {
 				File(plan.optString("loginSnapshot", plan.optString("snapshot"))).inputStream().use { input ->
-					val output =
-						context.contentResolver.openOutputStream(Packages.profile(app.s("packageName")), "w") ?: throw IOException("No profile provider")
+					val output = context.contentResolver.openOutputStream(Packages.profile(app.s("packageName")), "w") ?: throw IOException("No profile provider")
 					output.use { DataArchive.copy(input, it) }
 				}
 				context.contentResolver.call(Packages.profile(app.s("packageName")), "commit", null, null)
@@ -590,14 +499,7 @@ object InstallCoordinator {
 		if (!plan.optBoolean("profileOnly")) {
 			AppDatabase(context).use { it.save(app) }
 		}
-		plan.put(
-			"state",
-			if (plan.has("oldPackage")) {
-				"awaiting_uninstall"
-			} else {
-				"done"
-			},
-		)
+		plan.put("state", if (plan.has("oldPackage")) { "awaiting_uninstall" } else { "done" })
 		val notify = plan.optBoolean("background") && !plan.optBoolean("completionNotified")
 		if (notify) {
 			plan.put("completionNotified", true)
@@ -605,61 +507,40 @@ object InstallCoordinator {
 		write(context, token, plan)
 		deleteArtifacts(plan)
 		if (notify) {
-			android.os.Handler(android.os.Looper.getMainLooper()).post {
-				android.widget.Toast
-					.makeText(
-						context.applicationContext,
-						context.getString(
+			Handler(Looper.getMainLooper()).post {
+				Toast.makeText(context.applicationContext, context.getString(
 							if (plan.optBoolean("profileOnly")) {
 								R.string.imported
 							} else {
 								R.string.install_success
 							},
 							app.name(),
-						),
-						android.widget.Toast.LENGTH_SHORT,
-					).show()
+						), Toast.LENGTH_SHORT).show()
 			}
 		}
 	}
 
-	fun importProfile(
-		context: Context,
-		app: WebApp,
-		archive: File,
-	): String {
+	fun importProfile(context: Context, app: WebApp, archive: File): String {
 		val token = prepare(context, app, null, archive)
 		write(context, token, summary(context, token).put("profileOnly", true).put("state", "installed"))
 		complete(context, token)
 		return token
 	}
 
-	fun fail(
-		context: Context,
-		token: String,
-		message: String?,
-	) {
+	fun fail(context: Context, token: String, message: String?) {
 		val plan = read(context, token)
-		plan
-			.put(
-				"state",
-				if (plan.optBoolean("replacement") || plan.has("loginSnapshot")) {
-					"replacement_failed"
-				} else {
-					"failed"
-				},
-			).put("error", message ?: "Unknown installation error")
+		plan.put("state", if (plan.optBoolean("replacement") || plan.has("loginSnapshot")) {
+			"replacement_failed"
+		} else {
+			"failed"
+		}).put("error", message ?: "Unknown installation error")
 		write(context, token, plan)
 		if (!plan.optBoolean("replacement") && !plan.has("loginSnapshot")) {
 			deleteArtifacts(plan)
 		}
 	}
 
-	fun discard(
-		context: Context,
-		token: String,
-		discardBackup: Boolean = false,
-	) {
+	fun discard(context: Context, token: String, discardBackup: Boolean = false) {
 		migrate(context)
 		synchronized(lock(token)) {
 			val file = operation(context, token)
@@ -670,12 +551,10 @@ object InstallCoordinator {
 			check(
 				discardBackup || plan.optString("state") in listOf("done", "awaiting_uninstall") ||
 					((!plan.optBoolean("replacement") || !File(plan.optString("snapshot")).isFile) && !File(plan.optString("loginSnapshot")).isFile),
-			) {
-				"Recovery backup must be retained until browsing data is restored"
-			}
+			) { "Recovery backup must be retained until browsing data is restored" }
 			deleteArtifacts(plan)
-			android.util.AtomicFile(operation(context, token)).delete()
-			android.util.AtomicFile(operation(context, token, "-app")).delete()
+			AtomicFile(operation(context, token)).delete()
+			AtomicFile(operation(context, token, "-app")).delete()
 			progress.remove(token)
 		}
 	}
