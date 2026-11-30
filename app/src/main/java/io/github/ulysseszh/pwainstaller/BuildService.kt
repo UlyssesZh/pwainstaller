@@ -8,9 +8,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.ulysseszh.pwainstaller.core.ApkProgress
+import java.util.concurrent.Executors
 
 /** One notification per operation, with the foreground slot belonging to one of those operations. */
 class BuildService : Service() {
@@ -31,9 +33,7 @@ class BuildService : Service() {
 	private var foregroundStatus: Status? = null
 	private var foregroundStarted = false
 	private val notificationUpdates = ProgressNotificationUpdates<Status>()
-	private val statusWorker =
-		java.util.concurrent.Executors
-			.newSingleThreadExecutor()
+	private val statusWorker = Executors.newSingleThreadExecutor()
 	private var scanning = false
 	private var advancing = false
 	private var cpuNeeded = false
@@ -47,53 +47,34 @@ class BuildService : Service() {
 
 	override fun onCreate() {
 		super.onCreate()
-		cpu =
-			(getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:apk-work").apply {
-				setReferenceCounted(false)
-			}
+		cpu = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:apk-work").apply {
+			setReferenceCounted(false)
+		}
 		running = this
 		// Recover child notifications left by a killed service, without touching filter downloads.
 		val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 		manager.activeNotifications
-			.filter {
-				it.id in 10000 until 0x40000000 &&
-					(Build.VERSION.SDK_INT < 26 || it.notification.channelId == ProgressNotifications.BUILDS)
-			}.forEach { manager.cancel(it.id) }
+			.filter { it.id in 10000 until 0x40000000 && (Build.VERSION.SDK_INT < 26 || it.notification.channelId == ProgressNotifications.BUILDS) }
+			.forEach { manager.cancel(it.id) }
 	}
 
-	private fun notification(state: Status?) =
-		ProgressNotifications.create(
-			this,
-			ProgressNotifications.BUILDS,
-			state?.name ?: getString(R.string.build_notifications),
-			state?.text ?: getString(R.string.build_preparing),
-			state?.percent,
-			confirmation =
-				state?.confirmation == true,
-		)
+	private fun notification(state: Status?) = ProgressNotifications.create(
+		this,
+		ProgressNotifications.BUILDS,
+		state?.name ?: getString(R.string.build_notifications),
+		state?.text ?: getString(R.string.build_preparing),
+		state?.percent,
+		confirmation = state?.confirmation == true,
+	)
 
-	override fun onStartCommand(
-		intent: Intent?,
-		flags: Int,
-		id: Int,
-	): Int {
+	override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
 		lastStartId = id
 		revision++
-		val first =
-			states[primary]
-				?: BuildJobs.active().firstOrNull()?.let {
-					Status(
-						it.name,
-						BuildJobs.label(this, it),
-						if (it.queued) {
-							0
-						} else {
-							it.progress.overallPercent
-						},
-					)
-				}
-				?: intent?.getStringExtra("appName")?.let { Status(it, getString(intent.getIntExtra("stageLabel", R.string.build_preparing)), null) }
-				?: foregroundStatus
+		val first = states[primary] ?: BuildJobs.active().firstOrNull()?.let {
+			Status(it.name, BuildJobs.label(this, it), if (it.queued) { 0 } else { it.progress.overallPercent })
+		} ?: intent?.getStringExtra("appName")?.let {
+			Status(it, getString(intent.getIntExtra("stageLabel", R.string.build_preparing)), null)
+		} ?: foregroundStatus
 		if (!foregroundStarted) {
 			foregroundStatus = first
 			startForeground(NOTIFICATION, notification(first))
@@ -107,18 +88,9 @@ class BuildService : Service() {
 		return START_STICKY
 	}
 
-	private fun builds() =
-		BuildJobs.all().filterValues { !it.done }.mapValues { (_, state) ->
-			Status(
-				state.name,
-				BuildJobs.label(this, state),
-				if (state.queued) {
-					0
-				} else {
-					state.progress.overallPercent
-				},
-			)
-		}
+	private fun builds() = BuildJobs.all().filterValues { !it.done }.mapValues { (_, state) ->
+		Status(state.name, BuildJobs.label(this, state), if (state.queued) { 0 } else { state.progress.overallPercent })
+	}
 
 	private fun snapshot(): Map<String, Status> {
 		// An install build writes "ready" before finishing. Reading builds first avoids
@@ -132,43 +104,27 @@ class BuildService : Service() {
 					return@runCatching
 				}
 				val progress = InstallCoordinator.progress(token)
-				val label =
-					when (plan.getString("state")) {
-						"ready" -> {
-							if (progress?.stage == ApkProgress.Stage.INSTALLING) {
-								R.string.build_installing
-							} else {
-								R.string.build_ready
-							}
-						}
-
-						"committed" -> {
-							if (progress?.stage == ApkProgress.Stage.INSTALLING) {
-								R.string.build_installing
-							} else {
-								R.string.build_waiting
-							}
-						}
-
-						"confirmation" -> {
-							R.string.install_confirmation_needed
-						}
-
-						"installed" -> {
-							R.string.install_finishing
-						}
-
-						else -> {
-							return@runCatching
-						}
+				val label = when (plan.getString("state")) {
+					"ready" ->  if (progress?.stage == ApkProgress.Stage.INSTALLING) {
+						R.string.build_installing
+					} else {
+						R.string.build_ready
 					}
-				result["install:$token"] =
-					Status(
-						WebApp.name(plan.getJSONObject("app")),
-						getString(label),
-						progress?.takeIf { it.stage == ApkProgress.Stage.INSTALLING }?.percent,
-						plan.getString("state") == "confirmation",
-					)
+					"committed" -> if (progress?.stage == ApkProgress.Stage.INSTALLING) {
+						R.string.build_installing
+					} else {
+						R.string.build_waiting
+					}
+					"confirmation" -> R.string.install_confirmation_needed
+					"installed" -> R.string.install_finishing
+					else -> return@runCatching
+				}
+				result["install:$token"] = Status(
+					WebApp.name(plan.getJSONObject("app")),
+					getString(label),
+					progress?.takeIf { it.stage == ApkProgress.Stage.INSTALLING }?.percent,
+					plan.getString("state") == "confirmation",
+				)
 			}
 		}
 		result.putAll(builds)
@@ -184,8 +140,9 @@ class BuildService : Service() {
 			advancing = true
 			keepCpu(true)
 			InstallerApplication.installPipeline.execute {
-				runCatching { InstallPipeline.advance(this) { keepCpu(true) } }
-					.onFailure { android.util.Log.e("PwaBuildService", "Cannot advance installation queue", it) }
+				runCatching { InstallPipeline.advance(this) { keepCpu(true) } }.onFailure {
+					Log.e("PwaBuildService", "Cannot advance installation queue", it)
+				}
 				handler.post {
 					if (!destroyed) {
 						advancing = false
@@ -209,10 +166,7 @@ class BuildService : Service() {
 		scanning = true
 		val version = revision
 		statusWorker.execute {
-			val snapshot =
-				runCatching {
-					snapshot() to InstallPipeline.needsCpu(this)
-				}
+			val snapshot = runCatching { snapshot() to InstallPipeline.needsCpu(this) }
 			handler.post {
 				scanning = false
 				if (destroyed) {
@@ -263,8 +217,7 @@ class BuildService : Service() {
 		if (states.isEmpty()) {
 			if (allowStop) {
 				foregroundStarted = false
-				ServiceCompat
-					.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+				ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
 				manager.cancel(NOTIFICATION)
 				stopSelf(lastStartId)
 			}
@@ -285,13 +238,9 @@ class BuildService : Service() {
 		ids.keys.retainAll(states.keys)
 	}
 
-	override fun onTimeout(
-		startId: Int,
-		fgsType: Int,
-	) {
+	override fun onTimeout(startId: Int, fgsType: Int) {
 		foregroundStarted = false
-		ServiceCompat
-			.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+		ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
 		stopSelf()
 	}
 
@@ -305,8 +254,7 @@ class BuildService : Service() {
 		keepCpu(false)
 		val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 		notifications.forEach { manager.cancel(it) }
-		ServiceCompat
-			.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+		ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
 		manager.cancel(NOTIFICATION)
 		super.onDestroy()
 	}
@@ -316,15 +264,11 @@ class BuildService : Service() {
 
 		@Volatile private var running: BuildService? = null
 
-		fun start(
-			context: Context,
-			name: String? = null,
-			label: Int = R.string.build_preparing,
-		) {
-			ContextCompat.startForegroundService(
-				context,
-				Intent(context, BuildService::class.java).putExtra("appName", name).putExtra("stageLabel", label),
-			)
+		fun start(context: Context, name: String? = null, label: Int = R.string.build_preparing) {
+			ContextCompat.startForegroundService(context, Intent(context, BuildService::class.java).apply {
+				putExtra("appName", name)
+				putExtra("stageLabel", label)
+			})
 		}
 
 		fun signal(context: Context) {

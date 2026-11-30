@@ -23,6 +23,7 @@ android {
 	buildTypes {
 		release {
 			isMinifyEnabled = true
+			isShrinkResources = true
 			proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
 		}
 	}
@@ -42,11 +43,10 @@ abstract class GenerateIconDensities : DefaultTask() {
 
 	@TaskAction fun generate() {
 		val original = ImageIO.read(sourceIcon.get().asFile)
-		val root =
-			outputDirectory.get().asFile.apply {
-				deleteRecursively()
-				mkdirs()
-			}
+		val root = outputDirectory.get().asFile.apply {
+			deleteRecursively()
+			mkdirs()
+		}
 		mapOf("mdpi" to 48, "hdpi" to 72, "xhdpi" to 96, "xxhdpi" to 144, "xxxhdpi" to 192).forEach { (density, size) ->
 			listOf("web_icon", "web_adaptive_icon", "web_monochrome_icon").forEachIndexed { index, name ->
 				val image = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
