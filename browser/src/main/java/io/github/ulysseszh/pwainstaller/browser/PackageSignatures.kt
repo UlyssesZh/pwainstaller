@@ -23,7 +23,7 @@ object PackageSignatures {
 		}
 	}
 
-	// API 21–27 have no SigningInfo API. Keep their deprecated calls isolated.
+	// API 24–27 have no SigningInfo API. Keep their deprecated calls isolated.
 	@Suppress("DEPRECATION")
 	private fun legacyFlags(): Int = PackageManager.GET_SIGNATURES
 

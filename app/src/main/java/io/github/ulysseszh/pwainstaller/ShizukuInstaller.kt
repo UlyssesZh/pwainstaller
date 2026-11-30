@@ -5,13 +5,11 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.*
-import androidx.annotation.RequiresApi
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-@RequiresApi(24)
 object ShizukuInstaller {
 	fun ready() = runCatching { Shizuku.pingBinder() && Shizuku.getVersion() >= 13 }.getOrDefault(false)
 

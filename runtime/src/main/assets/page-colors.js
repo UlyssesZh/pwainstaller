@@ -1,4 +1,4 @@
-(function (sampleBackgrounds) {
+(function () {
 	if (!document.documentElement) {
 		return null;
 	}
@@ -61,10 +61,10 @@
 	}
 	return [
 		location.href,
-		sampleBackgrounds ? getComputedStyle(document.documentElement).backgroundColor : null,
-		sampleBackgrounds && document.body ? getComputedStyle(document.body).backgroundColor : null,
-		sampleBackgrounds ? layers(0) : [],
-		sampleBackgrounds ? layers(Math.max(0, innerHeight - 1)) : [],
+		getComputedStyle(document.documentElement).backgroundColor,
+		document.body ? getComputedStyle(document.body).backgroundColor : null,
+		layers(0),
+		layers(Math.max(0, innerHeight - 1)),
 		themeColor(),
 	];
-})(__PWA_SAMPLE_BACKGROUNDS__);
+})();

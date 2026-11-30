@@ -4,8 +4,8 @@ plugins {
 android {
 	namespace = "io.github.ulysseszh.pwainstaller.browser"
 	compileSdk = 37
-	buildToolsVersion = "36.0.0"
-	defaultConfig { minSdk = 21 }
+	buildToolsVersion = "37.0.0"
+	defaultConfig { minSdk = 24 }
 	compileOptions {
 		sourceCompatibility = JavaVersion.VERSION_11
 		targetCompatibility = JavaVersion.VERSION_11

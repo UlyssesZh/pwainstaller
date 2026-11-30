@@ -161,7 +161,6 @@ object FullBackup {
 				"installation" -> {
 					value("method", "string")?.let {
 						require(it in setOf("system", "shizuku"))
-						require(it != "shizuku" || android.os.Build.VERSION.SDK_INT >= 24) { "Shizuku requires Android 7 or newer" }
 					}
 					value("builders", "int")?.let { require((it as Number).toInt() in 1..BuildSettings.MAX_BUILDERS) }
 				}

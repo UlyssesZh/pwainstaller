@@ -43,12 +43,10 @@ class SettingsActivity : Screen() {
 			SelectionInput(
 				this,
 				R.string.installation_method,
-				listOf("system" to getString(R.string.installer_system)) +
-					if (android.os.Build.VERSION.SDK_INT >= 24) {
-						listOf("shizuku" to getString(R.string.installer_shizuku))
-					} else {
-						emptyList()
-					},
+				listOf(
+					"system" to getString(R.string.installer_system),
+					"shizuku" to getString(R.string.installer_shizuku),
+				),
 			).apply {
 				value = state?.getString("installationMethod") ?: InstallationSettings.method(this@SettingsActivity)
 				form.addView(this)
@@ -57,7 +55,7 @@ class SettingsActivity : Screen() {
 		installationMethod.onValueChanged = { value ->
 			try {
 				InstallationSettings.save(this, value)
-				if (value == "shizuku" && android.os.Build.VERSION.SDK_INT >= 24) {
+				if (value == "shizuku") {
 					check(ShizukuInstaller.ready()) { getString(R.string.shizuku_not_ready) }
 					if (!ShizukuInstaller.authorized()) {
 						rikka.shizuku.Shizuku.requestPermission(223)

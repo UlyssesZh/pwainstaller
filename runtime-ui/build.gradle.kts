@@ -4,10 +4,10 @@ plugins {
 android {
 	namespace = "io.github.ulysseszh.pwainstaller.runtime"
 	compileSdk = 37
-	buildToolsVersion = "36.0.0"
+	buildToolsVersion = "37.0.0"
 	defaultConfig {
 		applicationId = "io.github.ulysseszh.pwainstaller.template"
-		minSdk = 21
+		minSdk = 24
 		targetSdk = 37
 		versionCode = 1
 		versionName = "1.0.0"

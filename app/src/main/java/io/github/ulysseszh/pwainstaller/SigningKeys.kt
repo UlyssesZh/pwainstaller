@@ -1,7 +1,6 @@
 package io.github.ulysseszh.pwainstaller
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.bouncycastle.asn1.pkcs.EncryptedPrivateKeyInfo
@@ -37,7 +36,7 @@ object SigningKeys {
 	@Synchronized fun settings(context: Context): JSONObject {
 		val encrypted = context.getSharedPreferences("signing", 0).getString("settings", null)
 		if (encrypted != null) {
-			return JSONObject(cachedSettings?.takeIf { it.first == encrypted }?.second ?: decrypt(context, encrypted).also { cachedSettings = encrypted to it })
+			return JSONObject(cachedSettings?.takeIf { it.first == encrypted }?.second ?: decrypt(encrypted).also { cachedSettings = encrypted to it })
 		}
 		val file = File(context.filesDir, "default.p12")
 		if (file.exists()) {
@@ -79,7 +78,7 @@ object SigningKeys {
 
 	@Synchronized fun save(context: Context, settings: JSONObject) {
 		val plain = settings.toString()
-		val encrypted = encrypt(context, plain)
+		val encrypted = encrypt(plain)
 		if (!context.getSharedPreferences("signing", 0).commit { putString("settings", encrypted) }) {
 			throw IOException("Cannot save signing settings")
 		}
@@ -221,42 +220,25 @@ object SigningKeys {
 		return ByteArray(n).also(input::readFully)
 	}
 
-	@Synchronized private fun wrappingStore(context: Context): KeyStore {
+	@Synchronized private fun wrappingStore(): KeyStore {
 		val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 		if (!store.containsAlias(WRAP_ALIAS)) {
 			val end = Calendar.getInstance().apply { add(Calendar.YEAR, 50) }
 			val generator = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore")
-			if (Build.VERSION.SDK_INT >= 23) {
-				generator.initialize(KeyGenParameterSpec(WRAP_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT) {
-					setKeySize(2048)
-					setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1)
-					setCertificateSubject(X500Principal("CN=PWA Installer Settings"))
-					setCertificateSerialNumber(BigInteger.ONE)
-					setCertificateNotBefore(Date())
-					setCertificateNotAfter(end.time)
-				})
-			} else {
-				initializeLegacyWrappingKey(generator, context, end.time)
-			}
+			generator.initialize(KeyGenParameterSpec(WRAP_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT) {
+				setKeySize(2048)
+				setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1)
+				setCertificateSubject(X500Principal("CN=PWA Installer Settings"))
+				setCertificateSerialNumber(BigInteger.ONE)
+				setCertificateNotBefore(Date())
+				setCertificateNotAfter(end.time)
+			})
 			generator.generateKeyPair()
 		}
 		return store
 	}
 
-	// API 21–22 predate KeyGenParameterSpec; existing wrapping keys remain valid.
-	@Suppress("DEPRECATION")
-	private fun initializeLegacyWrappingKey(generator: KeyPairGenerator, context: Context, end: Date) {
-		generator.initialize(KeyPairGeneratorSpec(context) {
-			setAlias(WRAP_ALIAS)
-			setSubject(X500Principal("CN=PWA Installer Settings"))
-			setSerialNumber(BigInteger.ONE)
-			setStartDate(Date())
-			setEndDate(end)
-			setKeySize(2048)
-		})
-	}
-
-	private fun encrypt(context: Context, plain: String): String {
+	private fun encrypt(plain: String): String {
 		val random = SecureRandom()
 		val key = ByteArray(32).also(random::nextBytes)
 		val iv = ByteArray(12).also(random::nextBytes)
@@ -264,17 +246,17 @@ object SigningKeys {
 			init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
 		}
 		val rsa = Cipher.getInstance("RSA/ECB/PKCS1Padding").apply {
-			init(Cipher.ENCRYPT_MODE, wrappingStore(context).getCertificate(WRAP_ALIAS).publicKey)
+			init(Cipher.ENCRYPT_MODE, wrappingStore().getCertificate(WRAP_ALIAS).publicKey)
 		}
 		return listOf(rsa.doFinal(key), iv, aes.doFinal(plain.toByteArray(Charsets.UTF_8))).joinToString(":", transform = ::b64)
 	}
 
-	private fun decrypt(context: Context, encrypted: String): String {
+	private fun decrypt(encrypted: String): String {
 		val parts = encrypted.split(':')
 		if (parts.size != 3) {
 			throw GeneralSecurityException("Invalid encrypted settings")
 		}
-		val rsa = Cipher.getInstance("RSA/ECB/PKCS1Padding").apply { init(Cipher.DECRYPT_MODE, wrappingStore(context).getKey(WRAP_ALIAS, null)) }
+		val rsa = Cipher.getInstance("RSA/ECB/PKCS1Padding").apply { init(Cipher.DECRYPT_MODE, wrappingStore().getKey(WRAP_ALIAS, null)) }
 		val key = rsa.doFinal(Base64.decode(parts[0], 0))
 		val aes = Cipher.getInstance("AES/GCM/NoPadding").apply {
 			init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, Base64.decode(parts[1], 0)))

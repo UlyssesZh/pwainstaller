@@ -1,11 +1,3 @@
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
-
 plugins {
 	id("com.android.application")
 }
@@ -13,10 +5,10 @@ plugins {
 android {
 	namespace = "io.github.ulysseszh.pwainstaller"
 	compileSdk = 37
-	buildToolsVersion = "36.0.0"
+	buildToolsVersion = "37.0.0"
 	defaultConfig {
 		applicationId = "io.github.ulysseszh.pwainstaller"
-		minSdk = 21
+		minSdk = 24
 		targetSdk = 37
 		versionCode = 1
 		versionName = "1.0.0"
@@ -88,113 +80,6 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 	variant.sources.resources?.addGeneratedSourceDirectory(fallbackIcon, StageFallbackIcon::outputDirectory)
 }
 
-/**
- * apksig's ASN.1 annotations are not @Inherited. getAnnotation has the same behavior here,
- * and unlike Class.getDeclaredAnnotation it exists on Android API 21. Rebuild the constant
- * pool with stable indices so the published signer can run on the requested minimum API.
- * Signature algorithms and certificate checks are unchanged; JVM/device tests verify output.
- */
-abstract class AndroidApkSigner : DefaultTask() {
-	@get:Classpath abstract val sourceJars: ConfigurableFileCollection
-
-	@get:OutputFile abstract val outputJar: RegularFileProperty
-
-	@TaskAction fun adapt() {
-		val destination = outputJar.get().asFile
-		destination.parentFile.mkdirs()
-		ZipInputStream(sourceJars.singleFile.inputStream()).use { input ->
-			ZipOutputStream(destination.outputStream()).use { output ->
-				while (true) {
-					val entry = input.nextEntry ?: break
-					if (entry.isDirectory || Regex("META-INF/.*\\.(SF|RSA|DSA|EC)").matches(entry.name)) {
-						continue
-					}
-					val bytes = input.readBytes()
-					output.putNextEntry(ZipEntry(entry.name).apply { time = 0 })
-					output.write(
-						if (entry.name.endsWith(".class")) {
-							adaptClass(bytes)
-						} else {
-							bytes
-						},
-					)
-					output.closeEntry()
-				}
-			}
-		}
-	}
-
-	private fun adaptClass(bytes: ByteArray): ByteArray {
-		val input = DataInputStream(ByteArrayInputStream(bytes))
-		val buffer = ByteArrayOutputStream()
-		val output = DataOutputStream(buffer)
-		val magic = input.readInt()
-		require(magic == 0xcafebabe.toInt())
-		output.writeInt(magic)
-		output.writeShort(input.readUnsignedShort())
-		output.writeShort(input.readUnsignedShort())
-		val count = input.readUnsignedShort()
-		output.writeShort(count)
-		var index = 1
-		while (index < count) {
-			val tag = input.readUnsignedByte()
-			output.writeByte(tag)
-			when (tag) {
-				1 -> {
-					output.writeUTF(
-						input.readUTF().let {
-							if (it == "getDeclaredAnnotation") {
-								"getAnnotation"
-							} else {
-								it
-							}
-						},
-					)
-				}
-
-				3, 4 -> {
-					output.writeInt(input.readInt())
-				}
-
-				5, 6 -> {
-					output.writeLong(input.readLong())
-					index++
-				}
-
-				7, 8, 16, 19, 20 -> {
-					output.writeShort(input.readUnsignedShort())
-				}
-
-				9, 10, 11, 12, 17, 18 -> {
-					output.writeInt(input.readInt())
-				}
-
-				15 -> {
-					output.writeByte(input.readUnsignedByte())
-					output.writeShort(input.readUnsignedShort())
-				}
-
-				else -> {
-					error("Unknown class constant-pool tag $tag")
-				}
-			}
-			index++
-		}
-		input.copyTo(output)
-		return buffer.toByteArray()
-	}
-}
-val apksigSource =
-	configurations.create("apksigSource") {
-		isTransitive = false
-		isCanBeConsumed = false
-	}
-val androidSigner =
-	tasks.register<AndroidApkSigner>("prepareAndroidApkSigner") {
-		sourceJars.from(apksigSource)
-		outputJar.set(layout.buildDirectory.file("generated/signing/apksig-api21.jar"))
-	}
-
 dependencies {
 	implementation(project(":core"))
 	implementation(project(":browser"))
@@ -206,8 +91,7 @@ dependencies {
 	implementation(libs.webkit)
 	implementation(libs.recyclerview)
 	implementation(libs.material)
-	apksigSource(libs.apksig)
-	implementation(files(androidSigner.flatMap { it.outputJar }))
+	implementation(libs.apksig)
 	implementation(libs.jsoup)
 	implementation(libs.androidsvg.aar)
 	implementation(libs.bcprov.jdk15to18)

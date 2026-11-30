@@ -53,14 +53,12 @@ class BuildService : Service() {
 			}
 		running = this
 		// Recover child notifications left by a killed service, without touching filter downloads.
-		if (Build.VERSION.SDK_INT >= 23) {
-			val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-			manager.activeNotifications
-				.filter {
-					it.id in 10000 until 0x40000000 &&
-						(Build.VERSION.SDK_INT < 26 || it.notification.channelId == ProgressNotifications.BUILDS)
-				}.forEach { manager.cancel(it.id) }
-		}
+		val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+		manager.activeNotifications
+			.filter {
+				it.id in 10000 until 0x40000000 &&
+					(Build.VERSION.SDK_INT < 26 || it.notification.channelId == ProgressNotifications.BUILDS)
+			}.forEach { manager.cancel(it.id) }
 	}
 
 	private fun notification(state: Status?) =
@@ -273,14 +271,12 @@ class BuildService : Service() {
 			return
 		}
 		foregroundStatus = states.getValue(primary!!)
-		if (Build.VERSION.SDK_INT >= 23) {
-			val visible = manager.activeNotifications.map { it.id }.toSet()
-			notificationUpdates.retainVisible(visible, android.os.SystemClock.elapsedRealtime())
-			if (NOTIFICATION !in visible && !notificationUpdates.isPublished(NOTIFICATION)) {
-				startForeground(NOTIFICATION, notification(foregroundStatus))
-				foregroundStarted = true
-				notificationUpdates.record(NOTIFICATION, foregroundStatus!!, android.os.SystemClock.elapsedRealtime())
-			}
+		val visible = manager.activeNotifications.map { it.id }.toSet()
+		notificationUpdates.retainVisible(visible, android.os.SystemClock.elapsedRealtime())
+		if (NOTIFICATION !in visible && !notificationUpdates.isPublished(NOTIFICATION)) {
+			startForeground(NOTIFICATION, notification(foregroundStatus))
+			foregroundStarted = true
+			notificationUpdates.record(NOTIFICATION, foregroundStatus!!, android.os.SystemClock.elapsedRealtime())
 		}
 		val desired = linkedMapOf(NOTIFICATION to foregroundStatus!!).apply { putAll(children) }
 		notificationUpdates.select(desired, android.os.SystemClock.elapsedRealtime()).forEach { (id, state) ->

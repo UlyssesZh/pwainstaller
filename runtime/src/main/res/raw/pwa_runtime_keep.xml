@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- APK generation selects this alternative when the web app supplies maskable artwork. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+	tools:keep="@drawable/web_maskable_foreground" />

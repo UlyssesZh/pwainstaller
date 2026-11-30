@@ -20,7 +20,7 @@ object InstallPipeline {
 
 	fun allowed(context: Context): Boolean =
 		if (InstallationSettings.method(context) == "shizuku") {
-			Build.VERSION.SDK_INT >= 24 && ShizukuInstaller.authorized()
+			ShizukuInstaller.authorized()
 		} else {
 			Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
 		}
@@ -35,7 +35,7 @@ object InstallPipeline {
 		}
 		try {
 			if (plan.getString("state") == "prepared") {
-				build(context, token, plan)
+				build(context, token)
 			} else {
 				BuildService.start(context)
 			}
@@ -54,21 +54,27 @@ object InstallPipeline {
 	private fun build(
 		context: Context,
 		token: String,
-		plan: JSONObject,
-	): Boolean {
-		val app = plan.getJSONObject("app")
-		return BuildJobs.start(context, "install:$token", app.getString("key"), WebApp.name(app)) { progress, log ->
-			try {
-				InstallCoordinator.prepareApk(context, token, progress, log)
-			} catch (
-				failure: Exception,
-			) {
-				runCatching { InstallCoordinator.fail(context, token, failure.message) }
-				throw failure
+	): Boolean =
+		synchronized(BuildJobs) {
+			// The activity and background pipeline can request the same build.
+			// Check its current state under the submission lock before opening a new log.
+			val plan = InstallCoordinator.summary(context, token)
+			if (plan.getString("state") != "prepared") {
+				return@synchronized false
 			}
-			null
+			val app = plan.getJSONObject("app")
+			BuildJobs.start(context, "install:$token", app.getString("key"), WebApp.name(app)) { progress, log ->
+				try {
+					InstallCoordinator.prepareApk(context, token, progress, log)
+				} catch (
+					failure: Exception,
+				) {
+					runCatching { InstallCoordinator.fail(context, token, failure.message) }
+					throw failure
+				}
+				null
+			}
 		}
-	}
 
 	private fun paused(
 		context: Context,
@@ -174,7 +180,7 @@ object InstallPipeline {
 					if (managed(plan) && !paused(context, plan) && plan.getString("state") == "prepared" && BuildJobs.get("install:$token") == null) {
 						step(token) {
 							wake()
-							build(context, token, plan)
+							build(context, token)
 						}
 					}
 				}
@@ -194,7 +200,7 @@ object InstallPipeline {
 				if (plan.getString("state") == "prepared" && BuildJobs.get("install:$token") == null) {
 					step(token) {
 						wake()
-						build(context, token, plan)
+						build(context, token)
 					}
 				}
 			}

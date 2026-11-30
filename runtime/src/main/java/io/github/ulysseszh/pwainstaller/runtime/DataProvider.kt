@@ -6,8 +6,6 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.*
-import android.system.ErrnoException
-import android.system.OsConstants
 import io.github.ulysseszh.pwainstaller.browser.PackageSignatures
 import io.github.ulysseszh.pwainstaller.core.DataArchive
 import io.github.ulysseszh.pwainstaller.core.PackageNames
@@ -63,18 +61,7 @@ class DataProvider : ContentProvider() {
 			val deadline = System.currentTimeMillis() + 10000
 			var lock: FileLock? = null
 			while (lock == null && System.currentTimeMillis() < deadline) {
-				lock =
-					try {
-						file.channel.tryLock()
-					} catch (error: IOException) {
-						// Android 5's FileChannel throws EAGAIN while another process releases a lock.
-						val errno = (error.cause as? ErrnoException)?.errno
-						if (errno == OsConstants.EAGAIN || errno == OsConstants.EACCES || error.message.orEmpty().contains("EAGAIN")) {
-							null
-						} else {
-							throw error
-						}
-					}
+				lock = file.channel.tryLock()
 				if (lock == null) {
 					Thread.sleep(50)
 				}

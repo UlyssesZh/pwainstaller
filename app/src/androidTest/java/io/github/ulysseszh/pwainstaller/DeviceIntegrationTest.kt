@@ -755,7 +755,6 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun colorPickerSynchronizesRgbHsvOpacityAndHexWithoutApplyingInvalidInput() {
-		Assume.assumeTrue(Build.VERSION.SDK_INT >= 24)
 		val main =
 			instrumentation.startActivitySync(
 				Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -1640,8 +1639,11 @@ class DeviceIntegrationTest {
 					editor.root,
 				).filterIsInstance<TextView>().single { it.text.toString() == context.getString(R.string.fetch_manifest) }.performClick()
 			}
+			awaitNative("The manifest overwrite confirmation must be active before confirming") {
+				activeNativeNodes().any { it.text?.toString() == context.getString(R.string.fetch_manifest_confirmation) }
+			}
 			clickText(context.getString(R.string.fetch_manifest))
-			assertTrue(fixture.fetchStarted.await(15, TimeUnit.SECONDS))
+			awaitNative("The confirmed manifest fetch must start", timeout = 15000) { fixture.fetchStarted.count == 0L }
 			val label = context.getString(R.string.fetch_manifest_progress) + " · 50%"
 			val deadline = System.currentTimeMillis() + 10000
 			while (instrumentation.uiAutomation.rootInActiveWindow
@@ -1760,13 +1762,11 @@ class DeviceIntegrationTest {
 			val point = fixture.clickPoints[label]
 			val bounds = instrumentation.uiAutomation.rootInActiveWindow?.let(::webBounds)
 			if (point != null && bounds != null && bounds.width() > 0) {
-				if (Build.VERSION.SDK_INT >= 23) {
-					activeNativeNodes()
-						.firstOrNull {
-							it.packageName?.toString() == packageName &&
-								(it.text?.toString() == label || it.contentDescription?.toString() == label)
-						}?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
-				}
+				activeNativeNodes()
+					.firstOrNull {
+						it.packageName?.toString() == packageName &&
+							(it.text?.toString() == label || it.contentDescription?.toString() == label)
+					}?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
 				Thread.sleep(400) // Wait for the clipboard-reader activity's exit animation.
 				val target =
 					activeNativeNodes()
@@ -1794,7 +1794,8 @@ class DeviceIntegrationTest {
 	) {
 		val main =
 			instrumentation.startActivitySync(
-				Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+				Intent(context, MainActivity::class.java)
+					.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS),
 			) as MainActivity
 		try {
 			awaitUi("Clipboard reader did not gain focus") { main.hasWindowFocus() }
@@ -1803,9 +1804,22 @@ class DeviceIntegrationTest {
 				clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
 				clip?.let(expected) == true
 			}
+			clip?.getItemAt(0)?.uri?.let { uri ->
+				if (Build.VERSION.SDK_INT == 24 && uri.authority != "${context.packageName}.images" && context.checkUriPermission(
+						uri, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION,
+					) != android.content.pm.PackageManager.PERMISSION_GRANTED
+				) {
+					val warnings = shell("logcat -d -t 300 -s ActivityManager:W")
+					Assume.assumeFalse(
+						"This API 24 framework refuses clipboard URI grants from the system process; the provider must remain private",
+						warnings.lineSequence().any { it.contains("the system cannot issue a Uri permission grant") && it.contains(uri.toString()) },
+					)
+				}
+			}
 			check(requireNotNull(clip))
 		} finally {
 			instrumentation.runOnMainSync { main.finish() }
+			awaitUi("Clipboard reader must close before returning to the browser") { main.isDestroyed }
 		}
 	}
 
@@ -1821,7 +1835,8 @@ class DeviceIntegrationTest {
 			}
 			Thread.sleep(50)
 		}
-		throw AssertionError(message)
+		val visible = activeNativeNodes().takeLast(40).map { "${it.packageName}:${it.className}:${it.text?.take(120)}" }
+		throw AssertionError("$message; visible=$visible")
 	}
 
 	private fun exerciseWebContextMenus(packageName: String) {
@@ -1868,6 +1883,10 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun pageClipboardWritesRequireConsentAndRejectEmbeddedFrameRequests() {
+		Assume.assumeTrue(
+			"The WebView provider must support the clipboard WebMessage adapter",
+			androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER),
+		)
 		val screen =
 			instrumentation.startActivitySync(
 				Intent(context, BrowserTestActivity::class.java)
@@ -1951,6 +1970,10 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun installedWebAppsCanCopyPngClipboardItemsWithPromiseRepresentations() {
+		Assume.assumeTrue(
+			"The WebView provider must support the clipboard WebMessage adapter",
+			androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER),
+		)
 		val name = "io.github.ulysseszh.pwainstaller.integrationclipboard"
 		val app =
 			WebApp().apply {
@@ -2549,10 +2572,29 @@ class DeviceIntegrationTest {
 					it.className?.toString() == "android.webkit.WebView"
 				}
 			}?.let { node ->
+				if (fixture.clickPoints.containsKey(text)) {
+					tapWebElement(text, packageName)
+					return
+				}
 				val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
 				if (bounds.width() > 0 && bounds.height() > 0) {
 					shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
 					return
+				}
+			}
+			if (menuSettled) {
+				matches.firstOrNull { node ->
+					// Read current bounds rather than cached popup coordinates from
+					// before its parent activity regained window focus.
+					node.refresh() && node.isVisibleToUser && node.isEnabled && generateSequence(node) { it.parent }.any {
+						it.className?.toString() == "android.widget.ListView"
+					}
+				}?.let { node ->
+					val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
+					if (bounds.width() > 0 && bounds.height() > 0) {
+						shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
+						return
+					}
 				}
 			}
 			if (matches
@@ -2849,7 +2891,7 @@ class DeviceIntegrationTest {
 						.displayCutout()
 				val incoming =
 					androidx.core.view.WindowInsetsCompat
-						.Builder()
+						.Builder(requireNotNull(androidx.core.view.ViewCompat.getRootWindowInsets(screen.pageRoot)))
 						.setInsets(
 							bars,
 							androidx.core.graphics.Insets
@@ -2863,7 +2905,14 @@ class DeviceIntegrationTest {
 				androidx.core.view.ViewCompat
 					.dispatchApplyWindowInsets(screen.pageRoot, incoming)
 				assertEquals(24, screen.pageRoot.paddingTop)
-				assertEquals(300, screen.pageRoot.paddingBottom)
+				// Pre-30 WindowInsets cannot retain separate synthetic IME types through native dispatch.
+				val expectedBottom =
+					if (Build.VERSION.SDK_INT >= 30) {
+						300
+					} else {
+						32
+					}
+				assertEquals(expectedBottom, screen.pageRoot.paddingBottom)
 				assertNotNull("WebView must receive a clearing update, including after display moves", received)
 				assertEquals(androidx.core.graphics.Insets.NONE, received!!.getInsets(bars or ime or cutout))
 				assertFalse(received!!.isConsumed)
@@ -3509,10 +3558,6 @@ class DeviceIntegrationTest {
 				barBounds()?.let { pixelMatches(it.left + 2, it.centerY(), theme) } == true
 			}
 			trace("reading status background")
-			if (Build.VERSION.SDK_INT < 23) {
-				fixture.continuePage.countDown()
-				awaitNative("Old WebView must finish before querying page styles") { fixture.readyPaths.contains("/page-colors") }
-			}
 			awaitNative("Status bar must composite the page's body and root background colors") { statusMatches(Color.rgb(137, 26, 43)) }
 			trace("finishing page load")
 			fixture.continuePage.countDown()
@@ -3527,7 +3572,6 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun browserToolbarAndStatusBarUseThemeWhileNavigationFollowsFullWidthBackgrounds() {
-		Assume.assumeTrue(Build.VERSION.SDK_INT >= 23)
 		val name = "io.github.ulysseszh.pwainstaller.integrationtoolbarcolors"
 		val app =
 			WebApp().apply {
@@ -3782,33 +3826,39 @@ class DeviceIntegrationTest {
 			external: Boolean = false,
 		): String {
 			val deadline = System.currentTimeMillis() + 20000
+			var browserSelected = false
+			var chooserAccepted = false
 			while (System.currentTimeMillis() < deadline) {
 				fixture.navigationAgents[path]?.let { observedAgent ->
 					if ((!external || observedAgent != agent) &&
-						(!path.startsWith("/inside/") || fixture.readyPaths.contains(path.substringBefore('?')))
+						(!path.startsWith("/inside/") || fixture.readyPaths.contains(path))
 					) {
 						return observedAgent
 					}
 				}
-				// Android 5 has no default browser on the test image. Exercise
-				// its ordinary chooser rather than requiring a forced browser.
-				if (external && Build.VERSION.SDK_INT < 23) {
-					val browser =
-						io.github.ulysseszh.pwainstaller.browser.SystemBrowser
-							.intent(context, Uri.parse(fixture.url(path)))
-							.`package`
+				if (external && !chooserAccepted) {
+					val browserIntent = io.github.ulysseszh.pwainstaller.browser.SystemBrowser.intent(context, Uri.parse(fixture.url(path)))
+					val browser = browserIntent.`package` ?: androidx.core.content.IntentCompat.getParcelableExtra(
+						browserIntent, Intent.EXTRA_INTENT, Intent::class.java,
+					)?.`package`
 					val label = browser?.let { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(it, 0)).toString() }
-					val choices = activeNativeNodes().filter { it.packageName?.toString() == "android" }
-					var choice = choices.firstOrNull { it.text?.toString() == label }
-					while (choice != null) {
-						if (choice.isClickable && choice.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-							break
-						}
-						choice = choice.parent
+					val choice = activeNativeNodes().firstOrNull { it.packageName?.toString() == "android" && it.text?.toString() == label }
+
+					if (label != null && choice != null && !browserSelected) {
+						val bounds = android.graphics.Rect().also(choice::getBoundsInScreen)
+						shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
+						browserSelected = true
 					}
-					activeNativeNodes()
-						.firstOrNull { it.packageName?.toString() == "android" && it.text?.toString()?.equals("Just once", true) == true }
-						?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+					// Android 7 can show the selected browser only in the heading, without a row.
+					val once = activeNativeNodes().firstOrNull {
+						it.packageName?.toString() == "android" && it.isEnabled && it.text?.toString()?.equals("Just once", true) == true
+					}
+					if (once != null) {
+						val button = android.graphics.Rect().also(once::getBoundsInScreen)
+						shell("input tap ${button.centerX()} ${button.centerY()}")
+						// Do not tap stale resolver bounds again after Chrome has opened.
+						chooserAccepted = true
+					}
 				}
 				Thread.sleep(100)
 			}
@@ -3830,9 +3880,6 @@ class DeviceIntegrationTest {
 			)
 			awaitNative("Navigation fixture must finish loading after launch") { fixture.readyPaths.contains("/inside/") }
 			instrumentation.waitForIdleSync()
-			if (Build.VERSION.SDK_INT < 23) {
-				Thread.sleep(300)
-			} // Allow the legacy renderer to commit its first frame.
 		}
 		try {
 			val apk = ApkBuilder.build(context, app)
@@ -3854,7 +3901,7 @@ class DeviceIntegrationTest {
 				launch()
 				clickText("Redirect back $status", name)
 				val target = "/inside/returned?status=$status"
-				assertEquals(agent, awaitRequest(target))
+				assertEquals("Redirect status $status; requests=${fixture.navigationAgents}", agent, awaitRequest(target))
 				assertTrue("Redirect cookies must reach the web app", fixture.navigationCookies[target].orEmpty().contains("redirected=yes"))
 				assertTrue("Returning redirect must remain in the web app", activeNativeNodes().any { it.packageName?.toString() == name })
 			}
@@ -4619,15 +4666,26 @@ class DeviceIntegrationTest {
 			var pageScroll = 0
 			val page = views(editor.root).filterIsInstance<android.widget.ScrollView>().single()
 			instrumentation.runOnMainSync {
+				input.requestFocus()
+				(editor.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+					.hideSoftInputFromWindow(input.windowToken, 0)
+			}
+			awaitUi("Rule-editor focus and keyboard must settle before swiping") {
+				input.hasFocus() && androidx.core.view.ViewCompat.getRootWindowInsets(editor.root)?.isVisible(
+					androidx.core.view.WindowInsetsCompat.Type.ime(),
+				) != true
+			}
+			instrumentation.runOnMainSync {
 				input.requestRectangleOnScreen(android.graphics.Rect(0, 0, input.width, input.height), true)
 			}
 			instrumentation.waitForIdleSync()
 			instrumentation.runOnMainSync {
 				input.scrollTo(0, 0)
-				input.getLocationOnScreen(position)
-				position[0] += input.width / 2
-				startY = position[1] + input.height * 3 / 4
-				endY = position[1] + input.height / 4
+				val visible = android.graphics.Rect()
+				assertTrue("Rule editor must be visible for the swipe", input.getGlobalVisibleRect(visible))
+				position[0] = visible.centerX()
+				startY = visible.top + visible.height() * 3 / 4
+				endY = visible.top + visible.height() / 4
 				pageScroll = page.scrollY
 			}
 			shell("input swipe ${position[0]} $startY ${position[0]} $endY 500")
@@ -4922,17 +4980,15 @@ class DeviceIntegrationTest {
 				@Suppress("DEPRECATION") // No public replacement exposes the foreground state of our own service.
 				manager.getRunningServices(100).any { it.service.className == BuildService::class.java.name && it.foreground }
 			}
-			if (Build.VERSION.SDK_INT >= 23) {
-				awaitNative("Progress notifications must name the apps") {
-					val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-					val titles =
-						manager.activeNotifications.map {
-							it.notification.extras
-								.getCharSequence("android.title")
-								.toString()
-						}
-					apps.all { app -> titles.count { it == app.name() } == 1 }
-				}
+			awaitNative("Progress notifications must name the apps") {
+				val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+				val titles =
+					manager.activeNotifications.map {
+						it.notification.extras
+							.getCharSequence("android.title")
+							.toString()
+					}
+				apps.all { app -> titles.count { it == app.name() } == 1 }
 			}
 			// Metadata work and navigation must remain available while both builders wait.
 			instrumentation.runOnMainSync { main.toolbar.menu.performIdentifierAction(3, 0) }
@@ -5126,7 +5182,9 @@ class DeviceIntegrationTest {
 				val plan = InstallCoordinator.summary(context, token)
 				val uri = plan.getString("confirmation").replace("'", "'\\''")
 				shell("am start '$uri'") // Simulate the user opening the system confirmation directly.
-				clickText("Install", "com.android.packageinstaller")
+				val confirmation = Intent.parseUri(plan.getString("confirmation"), Intent.URI_INTENT_SCHEME)
+				val installerPackage = requireNotNull(confirmation.resolveActivity(context.packageManager)).packageName
+				clickText("Install", installerPackage)
 				val key = plan.getJSONObject("app").getString("key")
 				awaitNative("Installation, metadata persistence and queue advancement must finish in the service") {
 					key !in ReinstallQueue.pendingKeys(context) && AppDatabase(context).use { it.get(key) != null } &&
@@ -5149,17 +5207,13 @@ class DeviceIntegrationTest {
 				}
 			}
 			assertFalse(ReinstallQueue.has(context))
-			if (Build.VERSION.SDK_INT >=
-				23
-			) {
-				awaitNative("No build notification, including the generic foreground placeholder, may remain after completion") {
-					val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-					manager.activeNotifications.none {
-						if (Build.VERSION.SDK_INT >= 26) {
-							it.notification.channelId == ProgressNotifications.BUILDS
-						} else {
-							it.id == 1901 || it.id in 10000 until 0x40000000
-						}
+			awaitNative("No build notification, including the generic foreground placeholder, may remain after completion") {
+				val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+				manager.activeNotifications.none {
+					if (Build.VERSION.SDK_INT >= 26) {
+						it.notification.channelId == ProgressNotifications.BUILDS
+					} else {
+						it.id == 1901 || it.id in 10000 until 0x40000000
 					}
 				}
 			}
@@ -5467,7 +5521,6 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun everyBuilderKeepsItsNotificationWhileInstallationWorkIsBlocked() {
-		Assume.assumeTrue(Build.VERSION.SDK_INT >= 23)
 		if (Build.VERSION.SDK_INT >= 33) {
 			shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
 		}
@@ -5594,7 +5647,6 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun installationNotificationsKeepOneIdentityAcrossBuildAndInstallAndClearAtTheEnd() {
-		Assume.assumeTrue(Build.VERSION.SDK_INT >= 23)
 		if (Build.VERSION.SDK_INT >= 33) {
 			shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
 		}
@@ -6063,18 +6115,16 @@ class DeviceIntegrationTest {
 				keys.take(3).all { key -> BuildJobs.all().values.any { it.key == key && !it.queued } }
 			}
 			assertFalse(BuildJobs.get("install:$first")!!.done)
-			if (Build.VERSION.SDK_INT >= 23) {
-				awaitNative("Each started app must already have its own progress notification") {
-					val titles =
-						(context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
-							.activeNotifications
-							.map {
-								it.notification.extras
-									.getCharSequence("android.title")
-									?.toString()
-							}
-					apps.filter { it.s("key") in keys.take(3) }.all { app -> titles.count { it == app.name() } == 1 }
-				}
+			awaitNative("Each started app must already have its own progress notification") {
+				val titles =
+					(context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+						.activeNotifications
+						.map {
+							it.notification.extras
+								.getCharSequence("android.title")
+								?.toString()
+						}
+				apps.filter { it.s("key") in keys.take(3) }.all { app -> titles.count { it == app.name() } == 1 }
 			}
 		} finally {
 			releasePreparation.countDown()
@@ -6168,18 +6218,16 @@ class DeviceIntegrationTest {
 			assertEquals(1, plans.count { it.getString("state") in listOf("committed", "confirmation") })
 			assertEquals(8, plans.size)
 			assertEquals(9, ReinstallQueue.pendingKeys(context).size)
-			if (Build.VERSION.SDK_INT >= 23) {
-				awaitNative("Each of the eight operations must have exactly one progress notification") {
-					val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-					val titles =
-						manager.activeNotifications.map {
-							it.notification.extras
-								.getCharSequence("android.title")
-								?.toString()
-						}
-					plans.all { plan -> titles.count { it == WebApp.name(plan.getJSONObject("app")) } == 1 } &&
-						titles.count { title -> apps.any { it.name() == title } } == 8
-				}
+			awaitNative("Each of the eight operations must have exactly one progress notification") {
+				val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+				val titles =
+					manager.activeNotifications.map {
+						it.notification.extras
+							.getCharSequence("android.title")
+							?.toString()
+					}
+				plans.all { plan -> titles.count { it == WebApp.name(plan.getJSONObject("app")) } == 1 } &&
+					titles.count { title -> apps.any { it.name() == title } } == 8
 			}
 			plans.forEach { plan ->
 				assertTrue(File(plan.getString("apk")).isFile)
@@ -7346,7 +7394,6 @@ class DeviceIntegrationTest {
 	}
 
 	@Test fun shizukuInstallsSilentlyThroughItsAuthorizedUserService() {
-		Assume.assumeTrue(Build.VERSION.SDK_INT >= 24)
 		val deadline = System.currentTimeMillis() + 10000
 		while (!ShizukuInstaller.ready() && System.currentTimeMillis() < deadline) {
 			Thread.sleep(100)
@@ -7645,6 +7692,7 @@ class DeviceIntegrationTest {
 
 			fun openBrowser() {
 				val screen = requireNotNull(main)
+				awaitUi("App list must regain focus before opening its menu") { screen.hasWindowFocus() && !screen.busy }
 				awaitUi("Installed app must appear in the list") {
 					views(screen.root).filterIsInstance<com.google.android.material.card.MaterialCardView>().any { card ->
 						views(card).filterIsInstance<TextView>().any {
@@ -7786,7 +7834,6 @@ class DeviceIntegrationTest {
 			ZipFile(apk).use { zip ->
 				val dex = zip.getInputStream(zip.getEntry("classes.dex")).readBytes().toString(Charsets.ISO_8859_1)
 				assertTrue(dex.contains("MaterialBrowserUi"))
-				assertTrue(dex.contains("MaterialToolbar"))
 			}
 			install(apk)
 			apk.delete()
@@ -8251,7 +8298,12 @@ class DeviceIntegrationTest {
 		private val layoutScript =
 			"""
 			<script>
-			addEventListener('load', function () {
+			var layoutLoaded = false;
+
+			function reportLayout(ready) {
+				if (!layoutLoaded) {
+					return;
+				}
 				var points = [];
 				var nodes = document.querySelectorAll('a,button,img,[data-label]');
 				for (var i = 0; i < nodes.length; i++) {
@@ -8267,12 +8319,24 @@ class DeviceIntegrationTest {
 				x.open(
 					'GET',
 					'/layout?page=' +
-						encodeURIComponent(location.pathname) +
+						encodeURIComponent(location.pathname + location.search) +
+						'&ready=' + (ready ? '1' : '0') +
 						'&data=' +
 						encodeURIComponent(JSON.stringify(points)),
 					true,
 				);
 				x.send();
+			}
+
+			addEventListener('load', function () {
+				layoutLoaded = true;
+				reportLayout(true);
+			});
+			addEventListener('scroll', function () {
+				reportLayout(false);
+			}, true);
+			addEventListener('resize', function () {
+				reportLayout(false);
 			});
 			</script>
 			""".trimIndent()
@@ -9076,8 +9140,13 @@ class DeviceIntegrationTest {
 							}
 
 							path.startsWith("/layout?") -> {
-								readyPaths.add(Uri.parse(path).getQueryParameter("page").orEmpty())
-								val points = JSONArray(java.net.URLDecoder.decode(path.substringAfter("data="), "UTF-8"))
+								val query = Uri.parse(path)
+								if (query.getQueryParameter("ready") != "0") {
+									val page = query.getQueryParameter("page").orEmpty()
+									readyPaths.add(page)
+									readyPaths.add(page.substringBefore('?'))
+								}
+								val points = JSONArray(requireNotNull(query.getQueryParameter("data")))
 								repeat(points.length()) { index -> points.getJSONObject(index).let { clickPoints[it.getString("label")] = it } }
 								"ok"
 							}

@@ -1,6 +1,7 @@
 # PWA Installer
 
 An Android app that installs independent web apps backed by the system WebView.
+Requires Android 7.0 (API 24) or newer.
 
 ## Use
 
@@ -36,7 +37,7 @@ CSS resource URLs resolve relative to the page and remain subject to its loading
 
 ## Development
 
-The build uses Android Gradle plugin 9.5.3 with built-in Kotlin and the Gradle 9.6.1 wrapper. Install JDK 17 or newer (CI uses JDK 21), Android SDK platform 37, and build tools 36.0.0.
+Install JDK 17 or newer (CI uses JDK 21), Android SDK platform 37, and build tools 37.0.0.
 Set `ANDROID_HOME` or put your SDK path in an untracked `local.properties`:
 
 ```properties
@@ -60,11 +61,7 @@ With a running emulator or connected device:
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-Device tests serve a local fixture website on the device.
-Freeform display tests require the device's `android.software.freeform_window_management`
-feature and skip on phone emulator images that do not provide it, including Genymotion.
-The keyboard test temporarily enables the software keyboard with hardware keyboards
-and restores the original setting afterward.
+Freeform display tests require the device's `android.software.freeform_window_management` feature.
 
 ## License
 

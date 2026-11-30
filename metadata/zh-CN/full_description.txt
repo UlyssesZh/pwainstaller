@@ -15,4 +15,4 @@
 
 每个生成的应用都有独立的 Android 包名、启动器图标、启动画面和浏览数据。生成的应用独立于 PWA Installer 运行，使用设备上安装的 WebView。内置英语和简体中文界面，支持浅色、深色主题，以及兼容设备上的动态配色。
 
-需要 Android 5.0 或更新版本。Shizuku 安装需要 Android 7.0 或更新版本、运行中的 Shizuku 服务及授权。网页功能取决于 Android 系统 WebView；Android WebView 不提供网页 Notifications API 和 Push API。
+需要 Android 7.0 或更新版本。Shizuku 安装需要运行中的 Shizuku 服务及授权。网页功能取决于 Android 系统 WebView；Android WebView 不提供网页 Notifications API 和 Push API。

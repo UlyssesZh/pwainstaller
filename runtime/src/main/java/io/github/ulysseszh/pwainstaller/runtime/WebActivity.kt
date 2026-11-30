@@ -40,7 +40,6 @@ class WebActivity : BrowserActivity() {
 	private var checkingColor = false
 	private var colorStarted = 0L
 	private var navigationBackground: Int? = null
-	private val colorReady = mutableSetOf<WebView>()
 	private var pageBackground = Color.WHITE
 	private var appThemeColor: Int? = null
 	private var pageThemeColor: Int? = null
@@ -132,7 +131,7 @@ class WebActivity : BrowserActivity() {
 
 				override fun setColorFilter(filter: android.graphics.ColorFilter?) = Unit
 
-				@Suppress("DEPRECATION")
+				@Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
 				override fun getOpacity() = android.graphics.PixelFormat.OPAQUE
 			}
 		setStatusBackground(background)
@@ -277,7 +276,6 @@ class WebActivity : BrowserActivity() {
 	}
 
 	override fun onBrowserPageReady(view: WebView) {
-		colorReady.add(view)
 		if (view === web) {
 			splash?.let(content::removeView)
 			splash = null
@@ -288,7 +286,6 @@ class WebActivity : BrowserActivity() {
 	}
 
 	override fun onBrowserPageStarted(view: WebView) {
-		colorReady.remove(view)
 		if (view === current()) {
 			setPageThemeColor(null)
 			if (showBrowserBar()) {
@@ -330,9 +327,6 @@ class WebActivity : BrowserActivity() {
 			return
 		}
 		val view = current()
-		// Meta tags do not need layout. On old WebViews defer style sampling until
-		// parsing finishes, while still allowing the loading bar to pick up metadata.
-		val sampleBackgrounds = Build.VERSION.SDK_INT >= 23 || view in colorReady
 		if (themeView !== view) {
 			themeView = view
 			view.setBackgroundColor(pageBackground)
@@ -341,7 +335,7 @@ class WebActivity : BrowserActivity() {
 		val url = view.url?.takeUnless { it == "about:blank" } ?: return
 		checkingColor = true
 		colorStarted = now
-		view.evaluateJavascript(pageColorsScript.replace("__PWA_SAMPLE_BACKGROUNDS__", sampleBackgrounds.toString())) { result ->
+		view.evaluateJavascript(pageColorsScript) { result ->
 			checkingColor = false
 			if (resumed && !isFinishing && !isDestroyed && view === current() && view.url == url) {
 				runCatching {
@@ -479,6 +473,7 @@ class WebActivity : BrowserActivity() {
 			super.loadInitialPage(view, url)
 			return
 		}
+		cancelPendingRedirect(view)
 		val target = payload.getString("url")
 		val scope = config!!.getString("scope")
 		if (payload.getString("kind") == "file") {

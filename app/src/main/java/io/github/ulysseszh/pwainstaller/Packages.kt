@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import io.github.ulysseszh.pwainstaller.browser.PackageSignatures
 import java.io.File
 
@@ -25,7 +24,7 @@ object Packages {
 		name: String,
 		completed: () -> Unit = {},
 	) {
-		if (InstallationSettings.method(context) == "shizuku" && Build.VERSION.SDK_INT >= 24) {
+		if (InstallationSettings.method(context) == "shizuku") {
 			check(ShizukuInstaller.authorized()) { context.getString(R.string.shizuku_not_ready) }
 			InstallerApplication.installEvents.execute {
 				try {

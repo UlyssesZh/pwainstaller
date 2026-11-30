@@ -163,8 +163,8 @@ abstract class Screen : AppCompatActivity() {
 			parent.addView(this, LinearLayout.LayoutParams(-1, -2))
 		}
 
-	// Framework toast layouts must not pass through AppCompat's activity inflater on API 21.
 	fun toast(message: Int) {
+		// Keep AppCompat's activity inflater out of framework toast layouts.
 		Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
 	}
 

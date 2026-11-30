@@ -1160,8 +1160,7 @@ open class BrowserActivity : Activity() {
 							BrowserCredentials.remember(it, realm, username, password)
 						}
 					}
-					val database = WebViewDatabase.getInstance(this@BrowserActivity)
-					val saved = credentialKey?.let { database.getHttpAuthUsernamePassword(it, realm) }
+					val saved = credentialKey?.let { BrowserHttpAuth.read(view, it, realm) }
 					if (handler.useHttpAuthUsernamePassword() && saved?.size == 2) {
 						remember(saved[0], saved[1])
 						handler.proceed(saved[0], saved[1])
@@ -1175,7 +1174,7 @@ open class BrowserActivity : Activity() {
 						onPositive = {
 							val user = form.username.text.toString()
 							val secret = form.password.text.toString()
-							credentialKey?.let { database.setHttpAuthUsernamePassword(it, realm, user, secret) }
+							credentialKey?.let { BrowserHttpAuth.save(view, it, realm, user, secret) }
 							remember(user, secret)
 							handler.proceed(user, secret)
 						},
@@ -1186,24 +1185,17 @@ open class BrowserActivity : Activity() {
 
 				override fun shouldOverrideUrlLoading(
 					view: WebView,
-					url: String,
-				): Boolean {
-					val uri = Uri.parse(url)
-					if (isWeb(uri)) {
-						return routeOutside(view, url)
-					}
-					external(uri)
-					return true
-				}
-
-				override fun shouldOverrideUrlLoading(
-					view: WebView,
 					request: WebResourceRequest,
 				): Boolean {
 					if (!request.isForMainFrame) {
 						return false
 					}
-					return shouldOverrideUrlLoading(view, request.url.toString())
+					val uri = request.url
+					if (isWeb(uri)) {
+						return routeOutside(view, uri.toString())
+					}
+					external(uri)
+					return true
 				}
 
 				override fun onPageStarted(
@@ -1216,7 +1208,9 @@ open class BrowserActivity : Activity() {
 					updatePageProgress(view, 0)
 					contextMenus.dismiss()
 					pageUrls[view] = url
-					if (isWeb(Uri.parse(url))) {
+					// Older providers can deliver this after shouldOverrideUrlLoading has
+					// already started resolving a redirect. Preserve that routing decision.
+					if (isWeb(Uri.parse(url)) && !shouldOpenInWebView(url) && view !in redirects) {
 						routeOutside(view, url)
 					}
 					injectFilters(view)
@@ -1242,16 +1236,6 @@ open class BrowserActivity : Activity() {
 					onBrowserPageReady(view)
 					launchScripts.forEach { it.remove() }
 					launchScripts.clear()
-				}
-
-				@Suppress("DEPRECATION")
-				override fun onReceivedError(
-					view: WebView,
-					errorCode: Int,
-					description: String,
-					failingUrl: String,
-				) {
-					updatePageProgress(view, 100)
 				}
 
 				override fun onReceivedError(
@@ -1324,13 +1308,9 @@ open class BrowserActivity : Activity() {
 							getString(R.string.allow),
 							getString(R.string.deny),
 							onPositive = {
-								if (Build.VERSION.SDK_INT >= 23) {
-									webPermission?.deny()
-									webPermission = request
-									requestPermissions(permissions.toTypedArray(), 72)
-								} else {
-									grantSupported(request)
-								}
+								webPermission?.deny()
+								webPermission = request
+								requestPermissions(permissions.toTypedArray(), 72)
 							},
 							onNegative = { request.deny() },
 							message = getString(R.string.permission_message, request.origin, resources.joinToString(", ")),
@@ -1357,13 +1337,9 @@ open class BrowserActivity : Activity() {
 						getString(R.string.allow),
 						getString(R.string.deny),
 						onPositive = {
-							if (Build.VERSION.SDK_INT >= 23) {
-								geoOrigin = origin
-								geoCallback = callback
-								requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 73)
-							} else {
-								callback.invoke(origin, true, false)
-							}
+							geoOrigin = origin
+							geoCallback = callback
+							requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 73)
 						},
 						onNegative = { callback.invoke(origin, false, false) },
 						message = getString(R.string.permission_message, origin, getString(R.string.location)),
@@ -1447,7 +1423,7 @@ open class BrowserActivity : Activity() {
 				getString(android.R.string.cancel),
 				message = URLUtil.guessFileName(url, disposition, mime),
 				onPositive = {
-					if (Build.VERSION.SDK_INT in 23..28 &&
+					if (Build.VERSION.SDK_INT <= 28 &&
 						checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
 					) {
 						requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 74)
@@ -1528,18 +1504,22 @@ open class BrowserActivity : Activity() {
 			.setOnCancelListener { onNegative() }
 			.show()
 
+	protected fun cancelPendingRedirect(view: WebView) {
+		redirects.remove(view)?.task?.cancel(true)
+	}
+
 	private fun routeOutside(
 		view: WebView,
 		url: String,
 	): Boolean {
 		if (!isWeb(Uri.parse(url)) || shouldOpenInWebView(url)) {
-			redirects.remove(view)?.task?.cancel(true)
+			cancelPendingRedirect(view)
 			return false
 		}
 		if (redirects[view]?.url == url) {
 			return true
 		}
-		redirects.remove(view)?.task?.cancel(true)
+		cancelPendingRedirect(view)
 		view.stopLoading()
 		val redirect = Redirect(url)
 		redirects[view] = redirect
@@ -1879,7 +1859,7 @@ open class BrowserActivity : Activity() {
 		}
 	}
 
-	@Deprecated("Platform callback for API 21–32; application navigation uses navigateBack.")
+	@Deprecated("Platform callback for API 24–32; application navigation uses navigateBack.")
 	override fun onBackPressed() = navigateBack()
 
 	protected open fun navigateBack() {

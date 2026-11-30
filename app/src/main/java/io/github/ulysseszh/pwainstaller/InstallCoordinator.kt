@@ -336,9 +336,6 @@ object InstallCoordinator {
 		val app = WebApp(plan.getJSONObject("app"))
 		val apk = File(plan.getString("apk"))
 		if (InstallationSettings.method(context) == "shizuku") {
-			if (Build.VERSION.SDK_INT < 24) {
-				throw IllegalStateException(context.getString(R.string.shizuku_not_ready))
-			}
 			progress(ApkProgress(ApkProgress.Stage.INSTALLING))
 			plan.put("installer", "shizuku").put("state", "committed")
 			write(context, token, plan)

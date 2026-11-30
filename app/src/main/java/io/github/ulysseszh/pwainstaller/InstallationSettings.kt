@@ -8,7 +8,6 @@ object InstallationSettings {
 
 	fun save(context: Context, method: String) {
 		require(method in setOf("system", "shizuku"))
-		require(method != "shizuku" || android.os.Build.VERSION.SDK_INT >= 24) { "Shizuku requires Android 7 or newer" }
 		context.getSharedPreferences("installation", 0).edit { putString("method", method) }
 	}
 }

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 
 /** Use Android's associations for the destination URL, avoiding a return to the caller. */
 object SystemLinks {
@@ -17,13 +16,7 @@ object SystemLinks {
 		val manager = context.packageManager
 		// App-link resolution can filter browsers out when the caller owns the
 		// verified domain. Include those alternatives when excluding the caller.
-		val queryFlags =
-			PackageManager.MATCH_DEFAULT_ONLY or
-				if (Build.VERSION.SDK_INT >= 23) {
-					PackageManager.MATCH_ALL
-				} else {
-					0
-				}
+		val queryFlags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_ALL
 		val matches =
 			manager
 				.queryIntentActivities(view, queryFlags)
@@ -50,15 +43,8 @@ object SystemLinks {
 		if (others.size == 1) {
 			return Intent(view).setComponent(others.single())
 		}
-		if (Build.VERSION.SDK_INT >= 24) {
-			return Intent
-				.createChooser(view, null)
-				.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, own.toTypedArray())
-		}
-		// Android 5 and 6 cannot exclude components from an implicit chooser.
-		val options = others.map { Intent(view).setComponent(it) }
 		return Intent
-			.createChooser(options.first(), null)
-			.putExtra(Intent.EXTRA_INITIAL_INTENTS, options.drop(1).toTypedArray())
+			.createChooser(view, null)
+			.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, own.toTypedArray())
 	}
 }

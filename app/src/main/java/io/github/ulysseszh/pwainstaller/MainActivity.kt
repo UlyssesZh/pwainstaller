@@ -165,9 +165,7 @@ class MainActivity : Screen() {
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
 		title(R.string.app_name, false)
-		if (Build.VERSION.SDK_INT >= 24) {
-			Shizuku.addRequestPermissionResultListener(shizukuPermission)
-		}
+		Shizuku.addRequestPermissionResultListener(shizukuPermission)
 		listOf(1 to R.string.export_all, 2 to R.string.import_all, 3 to R.string.settings, 4 to R.string.about, 6 to R.string.reinstall_all).forEach { (id, label) ->
 			toolbar.menu.add(0, id, id, label)
 		}
@@ -265,9 +263,7 @@ class MainActivity : Screen() {
 	}
 
 	override fun onDestroy() {
-		if (Build.VERSION.SDK_INT >= 24) {
-			Shizuku.removeRequestPermissionResultListener(shizukuPermission)
-		}
+		Shizuku.removeRequestPermissionResultListener(shizukuPermission)
 		browserChangesDialog?.dismiss()
 		browserChangesDialog = null
 		buildHandler.removeCallbacks(buildPoll)
@@ -949,7 +945,7 @@ class MainActivity : Screen() {
 		shown.add("$token:prepared")
 		val shizuku = InstallationSettings.method(this) == "shizuku"
 		if (shizuku) {
-			if (Build.VERSION.SDK_INT < 24 || !ShizukuInstaller.ready()) {
+			if (!ShizukuInstaller.ready()) {
 				InstallCoordinator.interrupt(this, token)
 				renderContinue()
 				error(IllegalStateException(getString(R.string.shizuku_not_ready)))

@@ -97,14 +97,14 @@ class ApkPipelineTest {
 		val verification =
 			ApkVerifier
 				.Builder(apk)
-				.setMinCheckedPlatformVersion(21)
+				.setMinCheckedPlatformVersion(24)
 				.build()
 				.verify()
 		assertTrue(verification.errors.toString(), verification.isVerified)
-		assertTrue(verification.isVerifiedUsingV1Scheme)
 		assertTrue(verification.isVerifiedUsingV2Scheme)
 		assertArrayEquals(cert.encoded, verification.signerCertificates.first().encoded)
 		ZipFile(apk).use { zip ->
+			assertNull("API 24+ APKs need no legacy JAR signature", zip.getEntry("META-INF/MANIFEST.MF"))
 			val resources = BinaryResources.files(zip.getInputStream(zip.getEntry("resources.arsc")).readBytes())
 
 			fun path(

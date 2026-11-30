@@ -23,13 +23,7 @@ object VersionInformation {
 			context.getString(R.string.version_webview_package, webView?.packageName ?: unavailable),
 			context.getString(R.string.version_device, Build.MANUFACTURER, Build.MODEL, Build.DEVICE),
 			context.getString(R.string.version_android, Build.VERSION.RELEASE, Build.VERSION.SDK_INT),
-			if (Build.VERSION.SDK_INT >=
-				23
-			) {
-				context.getString(R.string.version_security_patch, Build.VERSION.SECURITY_PATCH.ifBlank { unavailable })
-			} else {
-				null
-			},
+			context.getString(R.string.version_security_patch, Build.VERSION.SECURITY_PATCH.ifBlank { unavailable }),
 			context.getString(R.string.version_os_build, Build.DISPLAY),
 			context.getString(R.string.version_abis, Build.SUPPORTED_ABIS.joinToString(", ")),
 		).joinToString("\n")

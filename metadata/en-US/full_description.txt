@@ -15,4 +15,4 @@ Features:
 
 Each generated app has its own Android package, launcher icon, splash screen, and browsing data. Apps run independently of PWA Installer and use the WebView installed on your device. English and Simplified Chinese interfaces are included, with light and dark themes and dynamic colors on supported devices.
 
-Android 5.0 or newer is required. Shizuku installation requires Android 7.0 or newer, a running Shizuku service, and permission. Available web features depend on Android System WebView. Web Notifications and Push APIs are unavailable in Android WebView.
+Android 7.0 or newer is required. Shizuku installation requires a running Shizuku service and permission. Available web features depend on Android System WebView. Web Notifications and Push APIs are unavailable in Android WebView.
