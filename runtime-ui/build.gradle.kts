@@ -25,11 +25,14 @@ android {
 	buildTypes {
 		release {
 			isMinifyEnabled = true
+			isShrinkResources = true
 			proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "../runtime/proguard-rules.pro", "proguard-rules.pro")
 		}
 	}
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11) } }
+
+evaluationDependsOn(":runtime")
 
 /** Import the runtime's generated icons through the public variant source API. */
 abstract class StageRuntimeIcons : DefaultTask() {
@@ -43,12 +46,13 @@ abstract class StageRuntimeIcons : DefaultTask() {
 		check(sourceDirectory.get().asFile.copyRecursively(destination, overwrite = true))
 	}
 }
-val runtimeIcons =
-	tasks.register<StageRuntimeIcons>("stageRuntimeIcons") {
-		dependsOn(":runtime:generateIconDensities")
-		sourceDirectory.set(project(":runtime").layout.buildDirectory.dir("generated/iconDensities"))
-		outputDirectory.set(layout.buildDirectory.dir("generated/runtimeIcons"))
-	}
+val runtimeIcons = tasks.register<StageRuntimeIcons>("stageRuntimeIcons") {
+	dependsOn(":runtime:generateIconDensities")
+	sourceDirectory.set(project(":runtime").tasks.named("generateIconDensities").flatMap {
+		project(":runtime").layout.buildDirectory.dir("generated/iconDensities")
+	})
+	outputDirectory.set(layout.buildDirectory.dir("generated/runtimeIcons"))
+}
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 	variant.sources.res?.addGeneratedSourceDirectory(runtimeIcons, StageRuntimeIcons::outputDirectory)
 }

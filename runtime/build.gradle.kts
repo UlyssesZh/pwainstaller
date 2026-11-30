@@ -62,11 +62,10 @@ abstract class GenerateIconDensities : DefaultTask() {
 		}
 	}
 }
-val iconDensities =
-	tasks.register<GenerateIconDensities>("generateIconDensities") {
-		sourceIcon.set(layout.projectDirectory.file("src/main/res/drawable/web_icon.png"))
-		outputDirectory.set(layout.buildDirectory.dir("generated/iconDensities"))
-	}
+val iconDensities = tasks.register<GenerateIconDensities>("generateIconDensities") {
+	sourceIcon.set(layout.projectDirectory.file("src/main/res/drawable/web_icon.png"))
+	outputDirectory.set(layout.buildDirectory.dir("generated/iconDensities"))
+}
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 	variant.sources.res?.addGeneratedSourceDirectory(iconDensities, GenerateIconDensities::outputDirectory)
 }

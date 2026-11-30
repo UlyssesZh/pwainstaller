@@ -51,6 +51,9 @@ val fallbackIcon =
 		outputDirectory.set(layout.buildDirectory.dir("generated/fallbackIcon"))
 	}
 
+evaluationDependsOn(":runtime")
+evaluationDependsOn(":runtime-ui")
+
 abstract class StageRuntimeTemplate : DefaultTask() {
 	@get:InputFile abstract val templateApk: RegularFileProperty
 
@@ -68,8 +71,16 @@ abstract class StageRuntimeTemplate : DefaultTask() {
 val template =
 	tasks.register<StageRuntimeTemplate>("copyRuntimeTemplate") {
 		dependsOn(":runtime:assembleRelease", ":runtime-ui:assembleRelease")
-		templateApk.set(project(":runtime").layout.buildDirectory.file("outputs/apk/release/runtime-release-unsigned.apk"))
-		browserTemplateApk.set(project(":runtime-ui").layout.buildDirectory.file("outputs/apk/release/runtime-ui-release-unsigned.apk"))
+		templateApk.set(
+			project(":runtime").tasks.named("packageRelease").flatMap {
+				project(":runtime").layout.buildDirectory.file("outputs/apk/release/runtime-release-unsigned.apk")
+			}
+		)
+		browserTemplateApk.set(
+			project(":runtime-ui").tasks.named("packageRelease").flatMap {
+				project(":runtime-ui").layout.buildDirectory.file("outputs/apk/release/runtime-ui-release-unsigned.apk")
+			}
+		)
 		outputDirectory.set(layout.buildDirectory.dir("generated/templateAssets"))
 	}
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
