@@ -31,6 +31,8 @@ import java.nio.channels.FileLock
 
 class WebActivity : BrowserActivity() {
 	private var launch: JSONObject? = null
+	private var legacyFileLaunch = false
+	private var fileLaunchChecked = false
 	private var splash: FrameLayout? = null
 	private var config: JSONObject? = null
 	private var lockFile: RandomAccessFile? = null
@@ -254,6 +256,8 @@ class WebActivity : BrowserActivity() {
 
 	private fun readLaunch(incoming: Intent) {
 		launch = null
+		legacyFileLaunch = false
+		fileLaunchChecked = false
 		incoming.getStringExtra("launchToken")?.takeIf { it.matches(Regex("[0-9a-f-]{36}")) }?.let { token ->
 			val payload = File(cacheDir, "incoming/$token.json")
 			if (payload.isFile && payload.length() <= 24 * 1024 * 1024) {
@@ -268,6 +272,7 @@ class WebActivity : BrowserActivity() {
 		try {
 			readLaunch(incoming)
 			if (incoming.data != null || incoming.hasExtra("launchToken")) {
+				closeBrowserPopups()
 				loadInitialPage(web, initialUrl())
 			}
 		} catch (failure: Exception) {
@@ -276,12 +281,32 @@ class WebActivity : BrowserActivity() {
 	}
 
 	override fun onBrowserPageReady(view: WebView) {
+		checkFileLaunch(view)
 		if (view === web) {
 			splash?.let(content::removeView)
 			splash = null
 		}
 		if (view === current()) {
 			refreshPageColor()
+		}
+	}
+
+	private fun checkFileLaunch(view: WebView) {
+		val payload = launch ?: return
+		val target = payload.optString("url")
+		if (legacyFileLaunch || fileLaunchChecked || payload.optString("kind") != "file" || view !== web ||
+			view.progress < 100 || view.url != target
+		) {
+			return
+		}
+		fileLaunchChecked = true
+		view.evaluateJavascript("Boolean(window.__pwaLaunchQueue)") { installed ->
+			if (installed != "true" && !isFinishing && !isDestroyed && launch === payload && view.url == target) {
+				// Some providers advertise document-start injection but miss it on a
+				// cold launch. Retry once with the adapter embedded before page scripts.
+				legacyFileLaunch = true
+				loadInitialPage(view, target)
+			}
 		}
 	}
 
@@ -460,6 +485,21 @@ class WebActivity : BrowserActivity() {
 
 	override fun userAgent(): String? = config?.optString("userAgent")?.takeIf { it.isNotBlank() }
 
+	override fun restoreBrowserState(view: WebView, state: Bundle): Boolean {
+		val payload = launch
+		val url = state.getString("browserUrl")
+		if (payload?.optString("kind") == "file" && (url == null || url == "about:blank" || url == payload.getString("url"))) {
+			val scope = config!!.getString("scope")
+			val origin = URI(scope).let { "${it.scheme}://${it.rawAuthority}" }
+			if (!installLaunchScript(view, LaunchScripts.queue(payload, scope), origin)) {
+				// History restoration reloads the page. Older providers need the cached
+				// bootstrap before the file handler's first script executes.
+				return false
+			}
+		}
+		return super.restoreBrowserState(view, state)
+	}
+
 	override fun loadInitialPage(
 		view: WebView,
 		url: String,
@@ -478,9 +518,10 @@ class WebActivity : BrowserActivity() {
 		val scope = config!!.getString("scope")
 		if (payload.getString("kind") == "file") {
 			val origin = URI(scope).let { "${it.scheme}://${it.rawAuthority}" }
-			if (installLaunchScript(view, LaunchScripts.queue(payload, scope), origin)) {
+			if (!legacyFileLaunch && installLaunchScript(view, LaunchScripts.queue(payload, scope), origin)) {
 				view.loadUrl(target)
 			} else {
+				legacyFileLaunch = true
 				view.loadDataWithBaseURL(
 					target,
 					LaunchScripts.fileBootstrap(payload, scope, getString(R.string.launch_failed)),

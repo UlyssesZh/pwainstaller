@@ -59,18 +59,42 @@ class DeviceIntegrationTest {
 
 	@Before fun setup() {
 		context = instrumentation.targetContext
+		finishTestActivities()
+		androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(AdblockSettings.FETCH_TAG).result.get(30, TimeUnit.SECONDS)
+		synchronized(AdblockSettings) {
+			// A cancelled worker must leave the download method before the next
+			// fixture supplies new filter URLs.
+		}
 		fixture = Fixture()
 		originalImmersiveConfirmation = shell("settings get secure immersive_mode_confirmations").trim()
 		shell("settings put secure immersive_mode_confirmations confirmed")
 	}
 
 	@After fun cleanup() {
-		fixture.close()
-		if (originalImmersiveConfirmation == "confirmed") {
-			shell("settings put secure immersive_mode_confirmations confirmed")
-		} else {
-			shell("settings delete secure immersive_mode_confirmations")
+		try {
+			finishTestActivities()
+		} finally {
+			if (::fixture.isInitialized) {
+				fixture.close()
+			}
+			if (originalImmersiveConfirmation == "confirmed") {
+				shell("settings put secure immersive_mode_confirmations confirmed")
+			} else {
+				shell("settings delete secure immersive_mode_confirmations")
+			}
 		}
+	}
+
+	private fun finishTestActivities() {
+		val activities = mutableSetOf<android.app.Activity>()
+		instrumentation.runOnMainSync {
+			val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+			for (stage in Stage.values().filter { it != Stage.DESTROYED }) {
+				activities.addAll(monitor.getActivitiesInStage(stage))
+			}
+			activities.forEach { it.finish() }
+		}
+		awaitUi("Activities from the previous test must finish before continuing") { activities.all { it.isDestroyed } }
 	}
 
 	private fun shell(command: String): String {
@@ -283,6 +307,7 @@ class DeviceIntegrationTest {
 				writeText("Opened file content")
 			}
 		val second = File(context.cacheDir, "apks/second.txt").apply { writeText("Second shared file") }
+		val originalFontScale = shell("settings get system font_scale").trim()
 		try {
 			ManifestFetcher.refreshIcon(app)
 			val apk = ApkBuilder.build(context, app)
@@ -302,9 +327,24 @@ class DeviceIntegrationTest {
 				},
 			)
 			context.startActivity(open)
-			assertTrue("File did not reach launchQueue", fixture.fileOpened.await(30, TimeUnit.SECONDS))
+			val receivedFile = fixture.fileOpened.await(60, TimeUnit.SECONDS)
+			assertTrue(
+				"File did not reach launchQueue: ${fixture.fileLaunchState}; document-start scripts=" +
+					androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT),
+				receivedFile,
+			)
 			assertTrue(fixture.openedFile.get(), fixture.openedFile.get().contains("name=shared.txt&body=Opened%20file%20content"))
 			assertEquals("PwaFeatures/3.0", fixture.lastUserAgent.get())
+			fixture.openedFile.set(null)
+			val changedFontScale = if (originalFontScale == "1.1") {
+				"1.0"
+			} else {
+				"1.1"
+			}
+			shell("settings put system font_scale $changedFontScale")
+			awaitNative("Recreating the file handler must restore launchQueue before the page scripts run", 30000) {
+				fixture.openedFile.get()?.contains("name=shared.txt&body=Opened%20file%20content") == true
+			}
 			val share =
 				Intent(Intent.ACTION_SEND_MULTIPLE)
 					.setType("text/plain")
@@ -343,9 +383,55 @@ class DeviceIntegrationTest {
 				assertTrue(shell("dumpsys shortcut").contains("Open fixture"))
 			}
 		} finally {
+			if (originalFontScale == "null") {
+				shell("settings delete system font_scale")
+			} else {
+				shell("settings put system font_scale $originalFontScale")
+			}
 			shell("pm uninstall $name")
 			file.delete()
 			second.delete()
+		}
+	}
+
+	@androidx.test.filters.SdkSuppress(minSdkVersion = 26)
+	@Test fun blankAndPopupCompletionsKeepThePendingDocumentStartLaunchScript() {
+		Assume.assumeTrue(
+			"The provider must support document-start scripts",
+			androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT),
+		)
+		val activity = instrumentation.startActivitySync(
+			Intent(context, BrowserTestActivity::class.java)
+				.putExtra("url", "about:blank")
+				.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+		) as BrowserTestActivity
+		try {
+			awaitUi("The initial blank document must finish loading") { activity.page.progress == 100 }
+			instrumentation.runOnMainSync {
+				val register = io.github.ulysseszh.pwainstaller.browser.BrowserActivity::class.java.getDeclaredMethod(
+					"installLaunchScript", android.webkit.WebView::class.java, String::class.java, String::class.java,
+				).apply { isAccessible = true }
+				val script = """
+					var request = new XMLHttpRequest();
+					request.open('GET', ${JSONObject.quote(fixture.url("/launch-script-ready"))}, true);
+					request.send();
+				""".trimIndent()
+				assertEquals(true, register.invoke(activity, activity.page, script, fixture.url("/").removeSuffix("/")))
+				val client = activity.page.webViewClient
+				client.onPageFinished(activity.page, "about:blank")
+				val popup = android.webkit.WebView(activity)
+				try {
+					client.onPageFinished(popup, fixture.url("/"))
+				} finally {
+					popup.destroy()
+				}
+				activity.page.loadUrl(fixture.url("/"))
+			}
+			awaitNative("Blank documents and other windows must not consume the pending launch script") {
+				fixture.requestedPaths.contains("/launch-script-ready")
+			}
+		} finally {
+			instrumentation.runOnMainSync { activity.finish() }
 		}
 	}
 
@@ -848,7 +934,9 @@ class DeviceIntegrationTest {
 		AppDatabase(context).use { it.save(app) }
 		val editor =
 			instrumentation.startActivitySync(
-				Intent(context, EditorActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("id", app.s("key")),
+				Intent(context, EditorActivity::class.java)
+					.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+					.putExtra("id", app.s("key")),
 			) as EditorActivity
 		awaitEditor(editor)
 		try {
@@ -1270,15 +1358,21 @@ class DeviceIntegrationTest {
 			}.get(screen) as SelectionInput
 
 		fun item(
-			screen: MainActivity,
 			tiles: Boolean,
 		): com.google.android.material.card.MaterialCardView {
 			val deadline = System.currentTimeMillis() + 10000
 			var result: com.google.android.material.card.MaterialCardView? = null
 			while (result == null && System.currentTimeMillis() < deadline) {
 				instrumentation.runOnMainSync {
+					val screen = ActivityLifecycleMonitorRegistry.getInstance()
+						.getActivitiesInStage(Stage.RESUMED)
+						.filterIsInstance<MainActivity>()
+						.singleOrNull()
+					if (screen != null) {
+						main = screen
+					}
 					result =
-						if (screen.busy) {
+						if (screen == null || screen.busy) {
 							null
 						} else {
 							views(screen.root)
@@ -1338,7 +1432,7 @@ class DeviceIntegrationTest {
 			settings = null
 			main =
 				instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-			val tile = item(main!!, tiles = true)
+			val tile = item(tiles = true)
 			instrumentation.runOnMainSync {
 				assertEquals(0, tile.strokeWidth)
 				val icon = views(tile).filterIsInstance<android.widget.ImageView>().single()
@@ -1404,7 +1498,11 @@ class DeviceIntegrationTest {
 			}
 			instrumentation.waitForIdleSync()
 			settings = null
-			val listItem = item(main!!, tiles = false)
+			item(tiles = false)
+			val previousMain = main!!
+			instrumentation.runOnMainSync { previousMain.recreate() }
+			awaitUi("The library must recreate before checking the restored layout") { previousMain.isDestroyed }
+			val listItem = item(tiles = false)
 			instrumentation.runOnMainSync {
 				assertEquals(0, listItem.strokeWidth)
 				val icon = views(listItem).filterIsInstance<android.widget.ImageView>().first { it !is android.widget.ImageButton }
@@ -1695,13 +1793,17 @@ class DeviceIntegrationTest {
 		fun launchAndMeasure(): Int {
 			fixture.cutoutWidths.clear()
 			shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
-			val deadline = System.currentTimeMillis() + 15000
-			while (fixture.cutoutWidths.isEmpty() && System.currentTimeMillis() < deadline) {
-				Thread.sleep(100)
+			var width = 0
+			var stableSince = System.currentTimeMillis()
+			awaitNative("Cutout fixture must report a stable, nonzero viewport", 15000) {
+				val current = fixture.cutoutWidths.lastOrNull() ?: 0
+				if (width != current) {
+					width = current
+					stableSince = System.currentTimeMillis()
+				}
+				width > 0 && System.currentTimeMillis() - stableSince >= 700
 			}
-			assertTrue("Cutout fixture did not report a viewport", fixture.cutoutWidths.isNotEmpty())
-			Thread.sleep(700) // Let orientation and window insets settle.
-			return fixture.cutoutWidths.last()
+			return width
 		}
 		try {
 			shell("cmd overlay enable --user 0 $overlay")
@@ -1733,13 +1835,19 @@ class DeviceIntegrationTest {
 			val point = fixture.clickPoints[label] ?: return@awaitNative false
 			val view =
 				activeNativeNodes().firstOrNull {
-					it.packageName?.toString() == packageName && it.className?.toString() == "android.webkit.WebView"
+					it.packageName?.toString() == packageName && it.className?.toString() == "android.webkit.WebView" && it.isVisibleToUser
 				} ?: return@awaitNative false
 			val bounds = android.graphics.Rect().also(view::getBoundsInScreen)
 			val scale = bounds.width() / point.getDouble("width")
 			x = (bounds.left + point.getDouble("x") * scale).toInt()
 			y = (bounds.top + point.getDouble("y") * scale).toInt()
-			bounds.contains(x, y)
+			if (!bounds.contains(x, y)) {
+				activeNativeNodes().firstOrNull {
+					it.packageName?.toString() == packageName && (it.text?.toString() == label || it.contentDescription?.toString() == label)
+				}?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+				return@awaitNative false
+			}
+			true
 		}
 		// WebView can acknowledge accessibility clicks without supplying focus or
 		// transient user activation. Send real input for navigation and IME tests.
@@ -2232,8 +2340,11 @@ class DeviceIntegrationTest {
 						add(node)
 						repeat(node.childCount) { node.getChild(it)?.let { addAll(nodes(it)) } }
 					}
-				val root = instrumentation.uiAutomation.rootInActiveWindow
-				assertEquals("$display toolbar visibility", mode == "browser", nodes(root).any { it.className.toString() == "android.widget.EditText" })
+				awaitNative("$display toolbar visibility must match in the active app window") {
+					val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@awaitNative false
+					root.packageName?.toString() == name &&
+						(mode == "browser") == nodes(root).any { it.className.toString() == "android.widget.EditText" }
+				}
 				shell("am force-stop $name")
 			}
 		} finally {
@@ -3825,7 +3936,14 @@ class DeviceIntegrationTest {
 			path: String,
 			external: Boolean = false,
 		): String {
-			val deadline = System.currentTimeMillis() + 20000
+			// A browser's first cold launch can include process/profile initialization.
+			val timeout =
+				if (external) {
+					60000L
+				} else {
+					20000L
+				}
+			val deadline = System.currentTimeMillis() + timeout
 			var browserSelected = false
 			var chooserAccepted = false
 			while (System.currentTimeMillis() < deadline) {
@@ -3887,32 +4005,32 @@ class DeviceIntegrationTest {
 			apk.delete()
 			launch()
 			assertEquals(agent, awaitRequest("/inside/"))
-			clickText("Allowed link", name)
+			tapWebElement("Allowed link", name)
 			assertEquals(agent, awaitRequest("/inside/allowed"))
-			clickText("Outside link", name)
+			tapWebElement("Outside link", name)
 			assertNotEquals(agent, awaitRequest("/outside?link", external = true))
 			launch()
-			clickText("External redirect", name)
+			tapWebElement("External redirect", name)
 			assertNotEquals(agent, awaitRequest("/outside?redirect", external = true))
 			launch()
-			clickText("External popup", name)
+			tapWebElement("External popup", name)
 			assertNotEquals(agent, awaitRequest("/outside?popup", external = true))
 			for (status in listOf(301, 302, 303, 307, 308)) {
 				launch()
-				clickText("Redirect back $status", name)
+				tapWebElement("Redirect back $status", name)
 				val target = "/inside/returned?status=$status"
 				assertEquals("Redirect status $status; requests=${fixture.navigationAgents}", agent, awaitRequest(target))
 				assertTrue("Redirect cookies must reach the web app", fixture.navigationCookies[target].orEmpty().contains("redirected=yes"))
 				assertTrue("Returning redirect must remain in the web app", activeNativeNodes().any { it.packageName?.toString() == name })
 			}
 			launch()
-			clickText("Popup back", name)
+			tapWebElement("Popup back", name)
 			assertEquals(agent, awaitRequest("/inside/returned?popup"))
 			launch()
-			clickText("Cross origin back", name)
+			tapWebElement("Cross origin back", name)
 			assertEquals(agent, awaitRequest("/inside/returned?cross"))
 			launch()
-			clickText("Outside redirect", name)
+			tapWebElement("Outside redirect", name)
 			assertNotEquals(agent, awaitRequest("/outside/final", external = true))
 			app.set("urlPatterns", fixture.url("/inside/") + "\n" + fixture.url("/outside"))
 			val updated = ApkBuilder.build(context, app)
@@ -3999,7 +4117,9 @@ class DeviceIntegrationTest {
 			assertEquals(original, app.s("adblockRules"))
 			assertEquals(original, AppDatabase(context).use { it.get(app.s("key"))!!.s("adblockRules") })
 			AdblockSettings.save(context, fixture.url("/filters.txt") + "\n" + fixture.url("/uncached-filters.txt"), 0)
-			val requestsBeforeRefresh = fixture.requestCount.get()
+			fun filterRequests() = fixture.requestedPaths.filter { it == "/filters.txt" || it == "/uncached-filters.txt" }
+
+			val requestsBeforeRefresh = filterRequests()
 			editor =
 				instrumentation.startActivitySync(
 					Intent(context, EditorActivity::class.java).putExtra("id", app.s("key")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -4027,7 +4147,7 @@ class DeviceIntegrationTest {
 						.invoke(screen) as WebApp
 				assertEquals(updated, read.s("adblockRules"))
 			}
-			assertEquals("Refreshing app defaults must not download missing filter lists", requestsBeforeRefresh, fixture.requestCount.get())
+			assertEquals("Refreshing app defaults must not download filter lists", requestsBeforeRefresh, filterRequests())
 			assertEquals(
 				"Refresh must not silently save an editor draft",
 				original,
@@ -4481,10 +4601,13 @@ class DeviceIntegrationTest {
 			awaitUi("Refresh must complete before saving") { !editor.busy }
 			instrumentation.runOnMainSync { editor.toolbar.menu.performIdentifierAction(android.R.id.button1, 0) }
 			awaitUi("Save must work after refreshing finishes") { editor.isFinishing }
-			assertEquals("reddit.com##.cached", AppDatabase(context).use { it.get(app.s("key"))!!.s("adblockRules") })
+			awaitNative("The background save must persist the refreshed snapshot") {
+				AppDatabase(context).use { it.get(app.s("key"))?.s("adblockRules") } == "reddit.com##.cached"
+			}
 		} finally {
 			release.countDown()
 			instrumentation.runOnMainSync { editor.finish() }
+			awaitNative("The rule snapshot save must finish before cleanup") { BuildJobs.forApp(app.s("key")) == null }
 			AdblockSettings.save(context, previousUrls, previousHours)
 			cachedFile.delete()
 			AppDatabase(context).use { it.remove(app) }
@@ -5754,7 +5877,10 @@ class DeviceIntegrationTest {
 			) as SettingsActivity
 		val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
 
-		fun notices() = manager.activeNotifications.filter { it.notification.channelId == ProgressNotifications.FILTERS }
+		fun notices() = manager.activeNotifications.filter {
+			it.notification.channelId == ProgressNotifications.FILTERS &&
+				it.notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY == 0
+		}
 		var reopened: SettingsActivity? = null
 		try {
 			instrumentation.runOnMainSync {
@@ -6815,7 +6941,7 @@ class DeviceIntegrationTest {
 
 		fun notices() =
 			manager.activeNotifications.filter {
-				it.notification.extras
+				it.notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY == 0 && it.notification.extras
 					.getCharSequence("android.title")
 					?.toString() == app.name()
 			}
@@ -7491,7 +7617,7 @@ class DeviceIntegrationTest {
 		val release = CountDownLatch(1)
 		val editor =
 			instrumentation.startActivitySync(
-				Intent(context, EditorActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+				Intent(context, EditorActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
 			) as EditorActivity
 		var key: String? = null
 		var packageName: String? = null
@@ -8251,6 +8377,7 @@ class DeviceIntegrationTest {
 		val shareQuery = AtomicReference<String>()
 		val shareWorkerStates = CopyOnWriteArrayList<JSONObject>()
 		val fileOpened = CountDownLatch(1)
+		val fileLaunchState = AtomicReference<String>()
 		val shareReceived = CountDownLatch(1)
 		val firstLoaded = CountDownLatch(1)
 		val storageReady = CountDownLatch(1)
@@ -8947,6 +9074,10 @@ class DeviceIntegrationTest {
 								"""
 								<meta name="viewport" content="width=device-width,initial-scale=1"><script>
 								function report() {
+									if (innerWidth <= 0) {
+										requestAnimationFrame(report);
+										return;
+									}
 									var x = new XMLHttpRequest();
 									x.open('GET', '/cutout-size?width=' + innerWidth, true);
 									x.send();
@@ -9264,6 +9395,11 @@ class DeviceIntegrationTest {
 								"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#24a369"/></svg>"""
 							}
 
+							path.startsWith("/file-launch-state?") -> {
+								fileLaunchState.set(Uri.parse(path).getQueryParameter("data"))
+								"ok"
+							}
+
 							path.startsWith("/opened?") -> {
 								openedFile.set(path)
 								fileOpened.countDown()
@@ -9345,6 +9481,17 @@ class DeviceIntegrationTest {
 							path.startsWith("/open-file") -> {
 								"""
 								<!doctype html><script>
+								function reportFileLaunch(error) {
+									var state = { url: location.href, queue: typeof launchQueue, ownQueue: !!window.__pwaLaunchQueue, error: error };
+									var request = new XMLHttpRequest();
+									request.open('GET', '/file-launch-state?data=' + encodeURIComponent(JSON.stringify(state)), true);
+									request.send();
+								}
+
+								reportFileLaunch('');
+								addEventListener('error', function (event) {
+									reportFileLaunch(event.message);
+								});
 								launchQueue.setConsumer(function (launch) {
 									launch.files[0].getFile().then(function (file) {
 										var r = new FileReader();

@@ -353,7 +353,9 @@ open class BrowserActivity : Activity() {
 	private var pageDownload: java.io.File? = null
 	private val pageScriptHandlers = mutableListOf<ScriptHandler>()
 	private val pageUrls = java.util.concurrent.ConcurrentHashMap<WebView, String>()
-	private val launchScripts = mutableListOf<ScriptHandler>()
+	private data class LaunchScript(val view: WebView, val origin: String, val handler: ScriptHandler)
+
+	private val launchScripts = mutableListOf<LaunchScript>()
 
 	protected fun installLaunchScript(
 		view: WebView,
@@ -363,7 +365,7 @@ open class BrowserActivity : Activity() {
 		if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
 			return false
 		}
-		launchScripts.add(WebViewCompat.addDocumentStartJavaScript(view, script, setOf(origin)))
+		launchScripts.add(LaunchScript(view, origin, WebViewCompat.addDocumentStartJavaScript(view, script, setOf(origin))))
 		return true
 	}
 
@@ -473,6 +475,8 @@ open class BrowserActivity : Activity() {
 	protected open fun documentScript(): String? = null
 
 	protected open fun customPageScripts(): List<Pair<String, String>> = emptyList()
+
+	protected open fun restoreBrowserState(view: WebView, state: Bundle): Boolean = view.restoreState(state) != null
 
 	protected open fun loadInitialPage(
 		view: WebView,
@@ -613,7 +617,7 @@ open class BrowserActivity : Activity() {
 				}
 			},
 		)
-		if (state == null || web.restoreState(state) == null) {
+		if (state == null || !restoreBrowserState(web, state)) {
 			initialUrl()?.let { loadInitialPage(web, it) }
 		}
 	}
@@ -938,6 +942,24 @@ open class BrowserActivity : Activity() {
 
 	protected fun current(): WebView = popups.lastOrNull() ?: web
 
+	protected fun closeBrowserPopups() {
+		if (popups.isEmpty()) {
+			return
+		}
+		hideFullscreen()
+		contextMenus.dismiss()
+		val windows = popups.toList()
+		popups.clear()
+		for (popup in windows) {
+			cancelPendingRedirect(popup)
+			clipboard.detach(popup)
+			pageUrls.remove(popup)
+			content.removeView(popup)
+			popup.destroy()
+		}
+		updatePageProgress(web, web.progress)
+	}
+
 	protected fun browserBarColors(
 		background: Int,
 		foreground: Int,
@@ -1234,8 +1256,13 @@ open class BrowserActivity : Activity() {
 					address?.setText(url)
 					CookieManager.getInstance().flush()
 					onBrowserPageReady(view)
-					launchScripts.forEach { it.remove() }
-					launchScripts.clear()
+					// A blank document or another window can finish while the launch
+					// navigation is pending. Keep its adapter until that origin finishes.
+					val finished = launchScripts.filter {
+						it.view === view && io.github.ulysseszh.pwainstaller.core.PackageNames.sameOrigin(it.origin, url)
+					}
+					finished.forEach { it.handler.remove() }
+					launchScripts.removeAll(finished)
 				}
 
 				override fun onReceivedError(
@@ -1899,6 +1926,7 @@ open class BrowserActivity : Activity() {
 	override fun onSaveInstanceState(outState: Bundle) {
 		outState.putString("pageDownload", pageDownload?.name)
 		if (::web.isInitialized) {
+			outState.putString("browserUrl", web.url)
 			web.saveState(outState)
 		}
 		contextMenus.save(outState)
