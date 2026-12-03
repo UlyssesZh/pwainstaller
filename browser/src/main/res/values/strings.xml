@@ -1,4 +1,12 @@
 <resources>
+	<string name="pdf_loading">Loading PDF…</string>
+	<string name="download_loading">Loading file information…</string>
+	<string name="pdf_failed">Unable to display this PDF</string>
+	<string name="pdf_page">Page %1$d of %2$d</string>
+	<string name="pdf_previous">Previous page</string>
+	<string name="pdf_next">Next page</string>
+	<string name="pdf_zoom_in">Zoom in</string>
+	<string name="pdf_zoom_out">Zoom out</string>
 	<string name="loading_page">Loading page</string>
 	<string name="context_open_link">Open link</string>
 	<string name="context_open_browser">Open link in browser</string>

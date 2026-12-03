@@ -1,4 +1,8 @@
 <resources>
+	<style name="BrowserPdfTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+		<item name="android:colorAccent">#3367D6</item>
+		<item name="android:windowLightStatusBar">true</item>
+	</style>
 	<style name="BrowserColorScheme.Light" parent="" />
 	<style name="BrowserColorScheme.Dark" parent="" />
 </resources>

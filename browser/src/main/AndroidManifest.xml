@@ -12,6 +12,10 @@
 	<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 	<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 	<application>
+		<activity android:name="io.github.ulysseszh.pwainstaller.browser.BrowserPdfActivity"
+			android:exported="false" android:theme="@style/BrowserPdfTheme" />
+		<service android:name="io.github.ulysseszh.pwainstaller.browser.BrowserPdfRenderer"
+			android:exported="false" android:isolatedProcess="true" android:process=":pdf" />
 		<provider android:name="io.github.ulysseszh.pwainstaller.browser.BrowserImageProvider"
 			android:authorities="${applicationId}.images" android:exported="false" android:grantUriPermissions="true">
 			<meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/browser_image_paths" />

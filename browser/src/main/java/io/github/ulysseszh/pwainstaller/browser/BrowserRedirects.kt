@@ -8,12 +8,19 @@ import java.net.URL
 
 /** Resolve HTTP redirects without loading an outside page or running its scripts. */
 internal object BrowserRedirects {
+	data class Response(
+		val url: String,
+		val mime: String?,
+		val disposition: String?,
+	)
+
 	fun resolve(
 		source: String,
 		page: String,
 		agent: String,
 		headerOrigin: String,
 		headers: Map<String, String>,
+		response: ((Response) -> Unit)? = null,
 		inside: (String) -> Boolean,
 	): String {
 		var url = PackageNames.webUrl(source)
@@ -62,6 +69,9 @@ internal object BrowserRedirects {
 					}
 				}
 				if (status !in listOf(301, 302, 303, 307, 308)) {
+					if (status in 200..299) {
+						response?.invoke(Response(url, connection.contentType?.substringBefore(';'), connection.getHeaderField("Content-Disposition")))
+					}
 					return url
 				}
 				val location = connection.getHeaderField("Location") ?: return url

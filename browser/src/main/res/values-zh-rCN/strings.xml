@@ -1,4 +1,12 @@
 <resources>
+	<string name="pdf_loading">正在加载 PDF…</string>
+	<string name="download_loading">正在加载文件信息…</string>
+	<string name="pdf_failed">无法显示此 PDF</string>
+	<string name="pdf_page">第 %1$d 页，共 %2$d 页</string>
+	<string name="pdf_previous">上一页</string>
+	<string name="pdf_next">下一页</string>
+	<string name="pdf_zoom_in">放大</string>
+	<string name="pdf_zoom_out">缩小</string>
 	<string name="loading_page">正在加载网页</string>
 	<string name="context_open_link">打开链接</string>
 	<string name="context_open_browser">在浏览器中打开链接</string>

@@ -3,7 +3,6 @@ package io.github.ulysseszh.pwainstaller.browser
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DownloadManager
 import android.content.ComponentCallbacks
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -953,6 +952,7 @@ open class BrowserActivity : Activity() {
 		for (popup in windows) {
 			cancelPendingRedirect(popup)
 			clipboard.detach(popup)
+			downloads.detach(popup)
 			pageUrls.remove(popup)
 			content.removeView(popup)
 			popup.destroy()
@@ -1008,7 +1008,27 @@ open class BrowserActivity : Activity() {
 
 	private fun isWeb(uri: Uri) = uri.scheme.equals("http", true) || uri.scheme.equals("https", true)
 
+	private val downloads by lazy {
+		BrowserDownloads(
+			this,
+			{ initialUrl().orEmpty() },
+			{ requestHeaders() },
+			{ updatePageProgress(it, 100) },
+			{ name, action ->
+				showBrowserDialog(
+					getString(R.string.download),
+					getString(R.string.download),
+					getString(android.R.string.cancel),
+					onPositive = action,
+					message = name,
+				)
+			},
+			{ error(it) },
+		)
+	}
+
 	private fun injectFilters(view: WebView) {
+		downloads.inject(view)
 		clipboard.inject(view)
 		for ((marker, script) in customScripts) {
 			view.evaluateJavascript("/^https?:$/.test(location.protocol)&&!window[${JSONObject.quote(marker)}]") { needed ->
@@ -1036,6 +1056,7 @@ open class BrowserActivity : Activity() {
 
 	protected open fun configure(view: WebView) {
 		contextMenus.attach(view)
+		downloads.attach(view)
 		clipboard.attach(view)
 		pageUrls[view] = initialUrl().orEmpty()
 		view.settings.apply {
@@ -1082,6 +1103,7 @@ open class BrowserActivity : Activity() {
 					view: WebView,
 					request: WebResourceRequest,
 				): WebResourceResponse? {
+					downloads.request(view, request)
 					val url = request.url.toString()
 					if (!isWeb(request.url)) {
 						return null
@@ -1393,6 +1415,7 @@ open class BrowserActivity : Activity() {
 				override fun onCloseWindow(window: WebView) {
 					if (popups.remove(window)) {
 						clipboard.detach(window)
+						downloads.detach(window)
 						contextMenus.dismiss()
 						content.removeView(window)
 						window.destroy()
@@ -1443,36 +1466,6 @@ open class BrowserActivity : Activity() {
 
 				override fun onHideCustomView() = hideFullscreen()
 			}
-		view.setDownloadListener { url, agent, disposition, mime, _ ->
-			showBrowserDialog(
-				getString(R.string.download),
-				getString(R.string.download),
-				getString(android.R.string.cancel),
-				message = URLUtil.guessFileName(url, disposition, mime),
-				onPositive = {
-					if (Build.VERSION.SDK_INT <= 28 &&
-						checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
-					) {
-						requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 74)
-					} else {
-						try {
-							val request =
-								DownloadManager.Request(Uri.parse(url)).apply {
-									CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
-									addRequestHeader("User-Agent", agent)
-									setMimeType(mime)
-									setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-									setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, URLUtil.guessFileName(url, disposition, mime))
-								}
-							(getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-							Toast.makeText(this, R.string.download_started, Toast.LENGTH_SHORT).show()
-						} catch (error: Exception) {
-							error(error)
-						}
-					}
-				},
-			)
-		}
 	}
 
 	protected data class AuthenticationForm(
@@ -1558,7 +1551,7 @@ open class BrowserActivity : Activity() {
 			redirectWorker.submit {
 				val destination =
 					try {
-						BrowserRedirects.resolve(url, page, agent, origin, headers, ::shouldOpenInWebView)
+						BrowserRedirects.resolve(url, page, agent, origin, headers, inside = ::shouldOpenInWebView)
 					} catch (_: InterruptedException) {
 						return@submit
 					} catch (_: Exception) {
@@ -1585,6 +1578,7 @@ open class BrowserActivity : Activity() {
 						}
 						if (popups.remove(view)) {
 							clipboard.detach(view)
+							downloads.detach(view)
 							content.removeView(view)
 							view.destroy()
 							updatePageProgress(current(), current().progress)
@@ -1634,6 +1628,9 @@ open class BrowserActivity : Activity() {
 		results: IntArray,
 	) {
 		super.onRequestPermissionsResult(code, permissions, results)
+		if (code == 74) {
+			downloads.permissionResult(results)
+		}
 		if (code == 72) {
 			webPermission?.let { request ->
 				if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
@@ -1906,6 +1903,7 @@ open class BrowserActivity : Activity() {
 			popups.isNotEmpty() -> {
 				popups.removeAt(popups.lastIndex).let {
 					clipboard.detach(it)
+					downloads.detach(it)
 					content.removeView(it)
 					it.destroy()
 					updatePageProgress(current(), current().progress)
@@ -1970,6 +1968,7 @@ open class BrowserActivity : Activity() {
 	}
 
 	override fun onDestroy() {
+		downloads.destroy()
 		clipboard.destroy()
 		displays?.unregisterDisplayListener(displayChanges)
 		viewportHandler.removeCallbacksAndMessages(null)

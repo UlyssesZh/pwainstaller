@@ -1,0 +1,6 @@
+<resources>
+	<style name="BrowserPdfTheme" parent="android:style/Theme.Material.NoActionBar">
+		<item name="android:colorAccent">#8AB4F8</item>
+		<item name="android:windowLightStatusBar">false</item>
+	</style>
+</resources>

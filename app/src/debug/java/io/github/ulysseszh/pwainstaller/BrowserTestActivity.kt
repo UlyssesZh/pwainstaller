@@ -9,6 +9,10 @@ class BrowserTestActivity : io.github.ulysseszh.pwainstaller.browser.BrowserActi
 
 	override fun initialUrl() = intent.getStringExtra("url")
 
+	override fun userAgent() = intent.getStringExtra("agent")
+
+	override fun requestHeaders(): Map<String, String> = intent.getStringExtra("pdfHeader")?.let { mapOf("X-PDF" to it) }.orEmpty()
+
 	override fun webContentsDebuggingEnabled() = intent.getBooleanExtra("debug", false)
 
 	fun back() = navigateBack()

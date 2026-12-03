@@ -14,10 +14,13 @@ internal class ProgressNotificationUpdates<T : Any>(
 	fun retainVisible(
 		ids: Set<Int>,
 		now: Long,
+		matches: (Int, T) -> Boolean = { _, _ -> true },
 	) {
-		// Android can drop an update or cancel an old notification during a
-		// service restart. A missing row must be eligible for publication again.
-		published.keys.removeAll { it !in ids && now - publishedAt.getValue(it) >= 1000 }
+		// Android can drop an update while retaining the old notification. After
+		// allowing delivery time, retry missing rows and rows with stale contents.
+		published.keys.removeAll {
+			now - publishedAt.getValue(it) >= 1000 && (it !in ids || !matches(it, published.getValue(it)))
+		}
 		publishedAt.keys.retainAll(published.keys)
 	}
 

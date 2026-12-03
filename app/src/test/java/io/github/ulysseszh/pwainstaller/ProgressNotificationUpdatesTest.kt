@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProgressNotificationUpdatesTest {
+	@Test fun droppedUpdatesAreRetriedWhenTheOldNotificationIsStillVisible() {
+		val updates = ProgressNotificationUpdates<String>()
+		assertEquals(mapOf(1 to "queued"), updates.select(mapOf(1 to "queued"), 0))
+		val saving = mapOf(1 to "saving")
+		assertEquals(saving, updates.select(saving, 250))
+		updates.retainVisible(setOf(1), 500) { _, value -> value == "queued" }
+		assertTrue(updates.select(saving, 500).isEmpty())
+		updates.retainVisible(setOf(1), 1250) { _, value -> value == "queued" }
+		assertEquals(saving, updates.select(saving, 1250))
+		updates.retainVisible(setOf(1), 2250) { _, value -> value == "saving" }
+		assertTrue(updates.select(saving, 2250).isEmpty())
+	}
+
 	@Test fun droppedNotificationsAreRetriedWithoutDuplicatingPendingPosts() {
 		val updates = ProgressNotificationUpdates<String>()
 		val desired = mapOf(1 to "first", 2 to "second")

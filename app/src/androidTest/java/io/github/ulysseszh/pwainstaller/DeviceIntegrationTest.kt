@@ -3746,17 +3746,19 @@ class DeviceIntegrationTest {
 			for ((theme, foreground) in listOf(Color.rgb(7, 59, 98) to Color.WHITE, Color.rgb(245, 228, 207) to Color.BLACK)) {
 				app.manifest().put("theme_color", String.format(Locale.ROOT, "#%06x", theme and 0xffffff))
 				val apk = ApkBuilder.build(context, app)
+				// Android 17 can relaunch a visible app while its update is completing.
+				shell("am force-stop $name")
 				install(apk)
 				apk.delete()
 				shell("am start -n $name/io.github.ulysseszh.pwainstaller.runtime.WebActivity")
 				verify(theme, foreground)
 				verifyNavigation(Color.rgb(22, 22, 22))
-				clickText("Change bottom button", name)
+				tapWebElement("Change bottom button", name)
 				awaitNative(
 					"Bottom button color must change in the fixture",
 				) { activeNativeNodes().any { it.text?.toString() == "Bottom button changed" } }
 				verifyNavigation(Color.rgb(22, 22, 22))
-				clickText("Change button", name)
+				tapWebElement("Change button", name)
 				awaitNative("Button color must change in the fixture") { activeNativeNodes().any { it.text?.toString() == "Button changed" } }
 				verify(theme, foreground)
 				val pageBounds =
@@ -3767,12 +3769,34 @@ class DeviceIntegrationTest {
 									it.className?.toString() == "android.webkit.WebView"
 							}.getBoundsInScreen(bounds)
 					}
-				shell("input swipe ${pageBounds.centerX()} ${pageBounds.bottom - 100} ${pageBounds.centerX()} ${pageBounds.top + 150} 400")
+				val initialScroll = requireNotNull(fixture.clickPoints["Change footer"]).getDouble("scrollY")
+				val (fromY, toY) = if (initialScroll > 0) {
+					pageBounds.top + 150 to pageBounds.bottom - 100
+				} else {
+					pageBounds.bottom - 100 to pageBounds.top + 150
+				}
+				shell("input swipe ${pageBounds.centerX()} $fromY ${pageBounds.centerX()} $toY 400")
+				var scroll = initialScroll
+				var lastScroll = android.os.SystemClock.uptimeMillis()
+				awaitNative("The page must finish scrolling before tapping a fixed footer button") {
+					val position = fixture.clickPoints["Change footer"]?.getDouble("scrollY") ?: return@awaitNative false
+					if (position != scroll) {
+						scroll = position
+						lastScroll = android.os.SystemClock.uptimeMillis()
+					}
+					scroll != initialScroll && android.os.SystemClock.uptimeMillis() - lastScroll >= 500
+				}
 				verify(theme, foreground)
 				verifyNavigation(Color.rgb(22, 22, 22))
-				clickText("Change footer", name)
+				tapWebElement("Change footer", name)
+				awaitNative("Footer color must change in the fixture") {
+					activeNativeNodes().any { it.text?.toString() == "Footer changed" }
+				}
 				verifyNavigation(Color.rgb(18, 52, 86))
-				clickText("Change page", name)
+				tapWebElement("Change page", name)
+				awaitNative("Page color must change in the fixture") {
+					activeNativeNodes().any { it.text?.toString() == "Page changed" }
+				}
 				verify(theme, foreground)
 				verifyNavigation(Color.rgb(18, 52, 86))
 				activeNativeNodes()
@@ -6050,7 +6074,13 @@ class DeviceIntegrationTest {
 			}
 		AppDatabase(context).use { it.save(app) }
 		ReinstallQueue.begin(context)
+		// Only this fixture belongs to the simulated installation. Other saved
+		// apps must not become the active request or remain queued afterward.
+		context.getSharedPreferences("reinstall-all", 0).checkCommit {
+			putString("keys", JSONArray().put(app.s("key")).toString())
+		}
 		val token = requireNotNull(ReinstallQueue.next(context))
+		assertEquals(app.s("key"), InstallCoordinator.summary(context, token).getJSONObject("app").getString("key"))
 		InstallCoordinator.write(context, token, InstallCoordinator.read(context, token).put("state", "committed"))
 		val main =
 			instrumentation.startActivitySync(
@@ -6065,7 +6095,8 @@ class DeviceIntegrationTest {
 		try {
 			awaitUi("Pending installation must show a progress overlay on its own tile") {
 				tile()?.let { card ->
-					views(card).filterIsInstance<com.google.android.material.progressindicator.LinearProgressIndicator>().any { it.isShown }
+					card.height > 0 && card.contentDescription.toString().contains(context.getString(R.string.install_pending)) &&
+						views(card).filterIsInstance<com.google.android.material.progressindicator.LinearProgressIndicator>().any { it.isShown }
 				} ==
 					true
 			}
@@ -6945,6 +6976,23 @@ class DeviceIntegrationTest {
 					.getCharSequence("android.title")
 					?.toString() == app.name()
 			}
+
+		fun awaitNotice(
+			message: String,
+			predicate: (List<android.service.notification.StatusBarNotification>) -> Boolean,
+		) {
+			try {
+				awaitNative(message) { predicate(notices()) }
+			} catch (failure: AssertionError) {
+				val visible = manager.activeNotifications.map {
+					val extras = it.notification.extras
+					"id=${it.id}, title=${extras.getCharSequence(android.app.Notification.EXTRA_TITLE)}, " +
+						"text=${extras.getCharSequence(android.app.Notification.EXTRA_TEXT)}, progress=${extras.getInt(android.app.Notification.EXTRA_PROGRESS)}"
+				}
+				throw AssertionError("$message; notifications=$visible", failure)
+			}
+		}
+
 		val screen =
 			instrumentation.startActivitySync(
 				Intent(context, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -6968,57 +7016,34 @@ class DeviceIntegrationTest {
 			token = id.removePrefix("install:")
 			assertEquals(io.github.ulysseszh.pwainstaller.core.ApkProgress.Stage.SAVING, BuildJobs.get(id)!!.progress.stage)
 			assertEquals(3, BuildJobs.get(id)!!.progress.overallPercent)
-			awaitNative("Saving must already have its own progress notification") {
-				notices().let {
-					it.size == 1 &&
-						it
-							.single()
-							.notification.extras
-							.getCharSequence("android.text")
-							.toString()
-							.startsWith(context.getString(R.string.build_saving))
-				}
+			awaitNotice("Saving must already have its own progress notification") { notifications ->
+				val notice = notifications.singleOrNull() ?: return@awaitNotice false
+				notice.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().startsWith(context.getString(R.string.build_saving))
 			}
 			val notificationId = notices().single().id
 			releaseSaving.countDown()
 			assertTrue("Compilation must use that same job", compiling.await(15, TimeUnit.SECONDS))
 			assertTrue(InstallCoordinator.summary(context, token).getBoolean("background"))
-			awaitNative("Compilation must keep the saving notification identity") {
-				notices().let {
-					it.size == 1 && it.single().id == notificationId &&
-						it
-							.single()
-							.notification.extras
-							.getCharSequence("android.text")
-							.toString()
-							.startsWith(context.getString(R.string.build_filters))
-				}
+			awaitNotice("Compilation must keep the saving notification identity") { notifications ->
+				val notice = notifications.singleOrNull() ?: return@awaitNotice false
+				notice.id == notificationId &&
+					notice.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().startsWith(context.getString(R.string.build_filters))
 			}
 			releaseCompiling.countDown()
 			awaitNative("Saved app APK must finish building", timeout = 30000) { BuildJobs.get(id)?.done == true }
 			assertNull(BuildJobs.get(id)?.error)
 			assertEquals("ready", InstallCoordinator.summary(context, token).getString("state"))
 			BuildJobs.remove(id)
-			awaitNative("Ready installation must keep the same notification") {
-				notices().let {
-					it.size == 1 && it.single().id == notificationId &&
-						it
-							.single()
-							.notification.extras
-							.getCharSequence("android.text")
-							.toString() == context.getString(R.string.build_ready)
-				}
+			awaitNotice("Ready installation must keep the same notification") { notifications ->
+				val notice = notifications.singleOrNull() ?: return@awaitNotice false
+				notice.id == notificationId &&
+					notice.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().equals(context.getString(R.string.build_ready))
 			}
 			InstallCoordinator.write(context, token, InstallCoordinator.summary(context, token).put("state", "committed"))
-			awaitNative("Installation must keep the saving/building notification") {
-				notices().let {
-					it.size == 1 && it.single().id == notificationId &&
-						it
-							.single()
-							.notification.extras
-							.getCharSequence("android.text")
-							.toString() == context.getString(R.string.build_waiting)
-				}
+			awaitNotice("Installation must keep the saving/building notification") { notifications ->
+				val notice = notifications.singleOrNull() ?: return@awaitNotice false
+				notice.id == notificationId &&
+					notice.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().equals(context.getString(R.string.build_waiting))
 			}
 			InstallCoordinator.installed(context, token)
 			InstallCoordinator.complete(context, token)
@@ -8438,6 +8463,7 @@ class DeviceIntegrationTest {
 					points.push({
 						label: nodes[i].getAttribute('data-label') || nodes[i].textContent,
 						width: innerWidth,
+						scrollY: scrollY,
 						x: r.left + Math.min(60, r.width / 2),
 						y: r.top + r.height / 2,
 					});
@@ -8765,8 +8791,35 @@ class DeviceIntegrationTest {
 							}
 
 							path == "/toolbar-colors" -> {
-								"""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">$layoutScript<style>html,body{margin:0}#page{height:2500px;width:100%;background:#161616}button{position:fixed;left:50%;transform:translateX(-50%);top:0;width:150px;background:red;color:white;height:40px}#change-page{top:60px}#footer{position:fixed;bottom:0;width:100%;height:48px;background:#161616}#bottom-button{top:auto;bottom:0}#change-footer{top:auto;bottom:60px}</style></head>
-							<body><div id="page"><button onclick="this.style.background='lime';this.textContent='Button changed'">Change button</button><button id="change-page" onclick="document.getElementById('page').style.background='#e0e0e0'">Change page</button></div><div id="footer"><button id="bottom-button" onclick="this.style.background='lime';this.textContent='Bottom button changed'">Change bottom button</button><button id="change-footer" onclick="document.getElementById('footer').style.background='#123456'">Change footer</button></div></body></html>"""
+								"""
+								<!doctype html><html><head>
+								<meta name="viewport" content="width=device-width,initial-scale=1">$layoutScript
+								<style>html,body{margin:0}#page{height:2500px;width:100%;background:#161616}button{position:fixed;left:50%;transform:translateX(-50%);top:0;width:150px;background:red;color:white;height:40px}#change-page{top:60px}#footer{position:fixed;bottom:0;width:100%;height:48px;background:#161616}#bottom-button{top:auto;bottom:0}#change-footer{top:auto;bottom:60px}</style>
+								<script>
+								function changeButton(button) {
+									button.style.background = 'lime';
+									button.textContent = 'Button changed';
+								}
+
+								function changePage(button) {
+									document.getElementById('page').style.background = '#e0e0e0';
+									button.textContent = 'Page changed';
+								}
+
+								function changeBottomButton(button) {
+									button.style.background = 'lime';
+									button.textContent = 'Bottom button changed';
+								}
+
+								function changeFooter(button) {
+									document.getElementById('footer').style.background = '#123456';
+									button.textContent = 'Footer changed';
+								}
+								</script></head><body>
+								<div id="page"><button onclick="changeButton(this)">Change button</button><button id="change-page" onclick="changePage(this)">Change page</button></div>
+								<div id="footer"><button id="bottom-button" onclick="changeBottomButton(this)">Change bottom button</button><button id="change-footer" onclick="changeFooter(this)">Change footer</button></div>
+								</body></html>
+								""".trimIndent()
 							}
 
 							path == "/verify-cookie" -> {

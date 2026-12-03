@@ -8,6 +8,10 @@ Requires Android 7.0 (API 24) or newer.
 Tap **+**, enter the website URL, and save.
 The installer discovers `<link rel="manifest">`, downloads metadata and icons, and asks Android to install the generated APK.
 
+PDF links open in a native viewer with page navigation and zoom. Links with a `download` attribute
+or responses with `Content-Disposition: attachment` download instead; suggested filenames are respected.
+PDF viewing uses Android's isolated `PdfRenderer` and supports files up to 64 MiB.
+
 When adding an app without a manifest, page discovery also fills unset regular and dark theme colors from valid `theme-color` meta tags,
 including `prefers-color-scheme` light/dark queries.
 

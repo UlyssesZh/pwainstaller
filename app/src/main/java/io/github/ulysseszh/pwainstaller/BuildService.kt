@@ -224,8 +224,14 @@ class BuildService : Service() {
 			return
 		}
 		foregroundStatus = states.getValue(primary!!)
-		val visible = manager.activeNotifications.map { it.id }.toSet()
-		notificationUpdates.retainVisible(visible, android.os.SystemClock.elapsedRealtime())
+		val visible = manager.activeNotifications.associateBy { it.id }
+		notificationUpdates.retainVisible(visible.keys, android.os.SystemClock.elapsedRealtime()) { id, state ->
+			val extras = visible.getValue(id).notification.extras
+			extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() == state.name &&
+				extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString() == state.text &&
+				extras.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE) == (state.percent == null) &&
+				extras.getInt(android.app.Notification.EXTRA_PROGRESS) == (state.percent ?: 0)
+		}
 		if (NOTIFICATION !in visible && !notificationUpdates.isPublished(NOTIFICATION)) {
 			startForeground(NOTIFICATION, notification(foregroundStatus))
 			foregroundStarted = true
