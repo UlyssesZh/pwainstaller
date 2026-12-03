@@ -13,6 +13,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -466,6 +469,9 @@ class DeviceIntegrationTest {
 			assertFalse("A bare URL must not also be sent through the text parameter", fixture.shareQuery.get().contains("message="))
 			app.manifest().getJSONObject("share_target").put("method", "POST")
 			val updated = ApkBuilder.build(context, app)
+			// Package updates can relaunch the previous share activity on Android 17.
+			// Stop it first so the new POST is the only launch after installation.
+			shell("am force-stop $name")
 			install(updated)
 			updated.delete()
 			fixture.sharedBody.set(null)
@@ -500,6 +506,7 @@ class DeviceIntegrationTest {
 				.getJSONObject("params")
 				.remove("url")
 			val textOnly = ApkBuilder.build(context, app)
+			shell("am force-stop $name")
 			install(textOnly)
 			textOnly.delete()
 			fixture.sharedBody.set(null)
@@ -1825,33 +1832,87 @@ class DeviceIntegrationTest {
 		}
 	}
 
+	private data class WebTouchPoint(
+		val x: Double,
+		val y: Double,
+		val width: Double,
+	)
+
 	private fun tapWebElement(
 		label: String,
 		packageName: String,
 	) {
+		tapWebPoint(label, packageName) {
+			fixture.clickPoints[label]?.let { WebTouchPoint(it.getDouble("x"), it.getDouble("y"), it.getDouble("width")) }
+		}
+	}
+
+	private fun tapWebPoint(
+		label: String,
+		packageName: String,
+		point: () -> WebTouchPoint?,
+	) {
+		try {
+			instrumentation.uiAutomation.waitForIdle(200, 3000)
+		} catch (_: TimeoutException) {
+			// Notifications can keep accessibility busy; focus and stable bounds
+			// below still gate input to the intended window.
+		}
 		var x = 0
 		var y = 0
-		awaitNative("The web element must have current touch bounds: $label") {
-			val point = fixture.clickPoints[label] ?: return@awaitNative false
-			val view =
-				activeNativeNodes().firstOrNull {
-					it.packageName?.toString() == packageName && it.className?.toString() == "android.webkit.WebView" && it.isVisibleToUser
-				} ?: return@awaitNative false
+		var previousBounds: android.graphics.Rect? = null
+		var previousWindow = -1
+		var stableSince = 0L
+		awaitNative("The web element must have focused, stable touch bounds: $label") {
+			val target = point() ?: return@awaitNative false
+			if (target.width <= 0) {
+				return@awaitNative false
+			}
+			val view = activeNativeNodes().firstOrNull {
+				it.packageName?.toString() == packageName && it.className?.toString() == "android.webkit.WebView" && it.isVisibleToUser
+			} ?: return@awaitNative false
+			if (view.window?.isFocused == false) {
+				return@awaitNative false
+			}
 			val bounds = android.graphics.Rect().also(view::getBoundsInScreen)
-			val scale = bounds.width() / point.getDouble("width")
-			x = (bounds.left + point.getDouble("x") * scale).toInt()
-			y = (bounds.top + point.getDouble("y") * scale).toInt()
-			if (!bounds.contains(x, y)) {
+			val scale = bounds.width() / target.width
+			val nextX = (bounds.left + target.x * scale).toInt()
+			val nextY = (bounds.top + target.y * scale).toInt()
+			if (!bounds.contains(nextX, nextY)) {
 				activeNativeNodes().firstOrNull {
 					it.packageName?.toString() == packageName && (it.text?.toString() == label || it.contentDescription?.toString() == label)
 				}?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+				stableSince = 0L
 				return@awaitNative false
 			}
-			true
+			val now = SystemClock.uptimeMillis()
+			if (previousBounds != bounds || previousWindow != view.windowId || nextX != x || nextY != y || stableSince == 0L) {
+				previousBounds = bounds
+				previousWindow = view.windowId
+				x = nextX
+				y = nextY
+				stableSince = now
+			}
+			now - stableSince >= 200
 		}
-		// WebView can acknowledge accessibility clicks without supplying focus or
-		// transient user activation. Send real input for navigation and IME tests.
-		shell("input tap $x $y")
+		// UiAutomation synchronizes window animations and input transactions.
+		// Shell input does not wait for those transactions before sending a tap.
+		val downTime = SystemClock.uptimeMillis()
+
+		fun inject(action: Int) {
+			val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x.toFloat(), y.toFloat(), 0).apply {
+				source = InputDevice.SOURCE_TOUCHSCREEN
+			}
+			try {
+				assertTrue("Touch injection failed for $label at ($x, $y)", instrumentation.uiAutomation.injectInputEvent(event, true))
+			} finally {
+				event.recycle()
+			}
+		}
+
+		inject(MotionEvent.ACTION_DOWN)
+		SystemClock.sleep(80)
+		inject(MotionEvent.ACTION_UP)
 	}
 
 	private fun longPressWebElement(
@@ -5544,6 +5605,7 @@ class DeviceIntegrationTest {
 					true
 			}
 		var before = 0
+		var beforeHeight = 0
 		try {
 			awaitUi("The scrollable video page must load") { screen.page.progress == 100 && screen.page.contentHeight > 2000 }
 			for (position in listOf(1000, 1600, 800, 2000, 1200)) {
@@ -5562,7 +5624,10 @@ class DeviceIntegrationTest {
 				instrumentation.runOnMainSync { screen.page.scrollTo(0, position) }
 				Thread.sleep(100)
 				awaitUi("The document must be scrolled before entering fullscreen") { screen.page.scrollY == position }
-				instrumentation.runOnMainSync { before = screen.page.scrollY }
+				instrumentation.runOnMainSync {
+					before = screen.page.scrollY
+					beforeHeight = screen.page.height
+				}
 				clickText("Fullscreen video", context.packageName)
 				awaitUi("The playing video must use the native fullscreen overlay") { fullscreen.get(screen) != null }
 				awaitNative("The captured video stream must actually be playing") { fixture.readyPaths.contains("/video-playing") }
@@ -5583,8 +5648,23 @@ class DeviceIntegrationTest {
 				}
 				Thread.sleep(250)
 				instrumentation.runOnMainSync { screen.back() }
-				awaitUi("Closing video fullscreen must restore the document") { fullscreen.get(screen) == null }
-				Thread.sleep(500)
+				var stableSince = 0L
+				// Scroll restoration follows Chromium's committed exit frame and the
+				// system-bar layout. A fixed delay can expire before either is ready.
+				awaitUi("Closing video fullscreen must restore a stable viewport and scroll to $before (entry snapshot=$captured)") {
+					val insets = androidx.core.view.ViewCompat.getRootWindowInsets(screen.pageRoot)
+					val bars = androidx.core.view.WindowInsetsCompat.Type.statusBars() or androidx.core.view.WindowInsetsCompat.Type.navigationBars()
+					val restored = fullscreen.get(screen) == null && screen.hasWindowFocus() && insets?.isVisible(bars) == true &&
+						screen.page.height == beforeHeight && !screen.page.isLayoutRequested && !screen.pageRoot.isLayoutRequested &&
+						kotlin.math.abs(before - screen.page.scrollY) <= 2
+					val now = SystemClock.uptimeMillis()
+					if (!restored) {
+						stableSince = 0L
+					} else if (stableSince == 0L) {
+						stableSince = now
+					}
+					restored && now - stableSince >= 500
+				}
 				instrumentation.runOnMainSync {
 					assertTrue(
 						"Video fullscreen must preserve document scroll (entry snapshot=$captured, before=$before, after=${screen.page.scrollY})",
@@ -7392,28 +7472,15 @@ class DeviceIntegrationTest {
 		}
 
 		fun tapFullscreen(width: Double) {
-			var x = 0
-			var y = 0
-			awaitNative("The fullscreen button must have current document bounds") {
-				val point = fixture.fullscreenStates.lastOrNull() ?: return@awaitNative false
-				if (kotlin.math.abs(point.getDouble("width") - width) > 2) {
-					return@awaitNative false
+			tapWebPoint("Fullscreen canvas", name) {
+				fixture.fullscreenStates.lastOrNull()?.takeIf {
+					kotlin.math.abs(it.getDouble("width") - width) <= 2
+				}?.let {
+					WebTouchPoint(it.getDouble("buttonX"), it.getDouble("buttonY"), it.getDouble("width"))
 				}
-				val view = activeNativeNodes().firstOrNull { it.packageName?.toString() == name && it.className?.toString() == "android.webkit.WebView" }
-					?: return@awaitNative false
-				val bounds = android.graphics.Rect().also(view::getBoundsInScreen)
-				if (bounds.width() <= 0 || bounds.height() <= 0) {
-					return@awaitNative false
-				}
-				val scale = bounds.width() / point.getDouble("width")
-				x = (bounds.left + point.getDouble("buttonX") * scale).toInt()
-				y = (bounds.top + point.getDouble("buttonY") * scale).toInt()
-				bounds.contains(x, y)
 			}
-			// A real input event supplies fullscreen's transient user activation;
-			// accepting an accessibility ACTION_CLICK does not guarantee it on newer providers.
-			shell("input tap $x $y")
 		}
+
 		try {
 			var previousToken: String? = null
 			listOf(
@@ -7440,6 +7507,7 @@ class DeviceIntegrationTest {
 				awaitBars(mode != "fullscreen")
 				tapFullscreen(before.getDouble("width"))
 				val during = awaitState { it.getBoolean("fullscreen") && fullSize(it) }
+				assertTrue("Fullscreen must follow a trusted touch: $during", during.getBoolean("trustedClick"))
 				awaitBars(false)
 				assertTrue(during.toString(), kotlin.math.abs(during.getDouble("canvasHeight") - during.getDouble("screenHeight")) <= 2)
 				assertTrue(during.toString(), kotlin.math.abs(during.getDouble("canvasWidth") - during.getDouble("screenWidth")) <= 2)
@@ -9010,30 +9078,59 @@ class DeviceIntegrationTest {
 							path == "/fullscreen-canvas" -> {
 								"""
 								<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">$layoutScript
-																							<style>body{margin:0}button{height:56px;font-size:20px}canvas{width:100%;height:40px;background:#24a369}canvas:fullscreen,canvas:-webkit-full-screen{width:100vw;height:100vh}</style></head>
-																							<body><button onclick="var c=document.querySelector('canvas');if(c.requestFullscreen)c.requestFullscreen();else c.webkitRequestFullscreen();">Fullscreen canvas</button><canvas></canvas><script>
+								<style>body{margin:0}button{height:56px;font-size:20px}canvas{width:100%;height:40px;background:#24a369}canvas:fullscreen,canvas:-webkit-full-screen{width:100vw;height:100vh}</style></head>
+								<body><button onclick="enterFullscreen(event)">Fullscreen canvas</button><canvas></canvas><script>
 								var token = String(Math.random());
+								var clicks = 0;
+								var trustedClick = false;
+								var fullscreenError = '';
+
+								function enterFullscreen(event) {
+									clicks += 1;
+									trustedClick = event.isTrusted;
+									var canvas = document.querySelector('canvas');
+									try {
+										var request;
+										if (canvas.requestFullscreen) {
+											request = canvas.requestFullscreen();
+										} else {
+											request = canvas.webkitRequestFullscreen();
+										}
+										if (request && request.catch) {
+											request.catch(function (error) {
+												fullscreenError = String(error);
+												report();
+											});
+										}
+									} catch (error) {
+										fullscreenError = String(error);
+									}
+									report();
+								}
+
 								function report() {
-									var c = document.querySelector('canvas'),
-										r = c.getBoundingClientRect(),
-										b = document.querySelector('button').getBoundingClientRect(),
-										f = !!(document.fullscreenElement || document.webkitFullscreenElement);
+									var canvas = document.querySelector('canvas').getBoundingClientRect();
+									var button = document.querySelector('button').getBoundingClientRect();
 									var state = {
 										token: token,
-										fullscreen: f,
+										clicks: clicks,
+										trustedClick: trustedClick,
+										fullscreenError: fullscreenError,
+										fullscreen: !!(document.fullscreenElement || document.webkitFullscreenElement),
 										width: innerWidth,
 										height: innerHeight,
 										screenWidth: screen.width,
 										screenHeight: screen.height,
-										canvasWidth: r.width,
-										canvasHeight: r.height,
-										buttonX: b.left + Math.min(60, b.width / 2),
-										buttonY: b.top + b.height / 2,
+										canvasWidth: canvas.width,
+										canvasHeight: canvas.height,
+										buttonX: button.left + Math.min(60, button.width / 2),
+										buttonY: button.top + button.height / 2,
 									};
-									var x = new XMLHttpRequest();
-									x.open('GET', '/fullscreen-state?data=' + encodeURIComponent(JSON.stringify(state)), true);
-									x.send();
+									var request = new XMLHttpRequest();
+									request.open('GET', '/fullscreen-state?data=' + encodeURIComponent(JSON.stringify(state)), true);
+									request.send();
 								}
+
 								addEventListener('load', function () {
 									setInterval(report, 200);
 								});
@@ -9393,7 +9490,7 @@ class DeviceIntegrationTest {
 							}
 
 							path == "/inside/native-launch" -> {
-								"""<html><head>$layoutScript</head><body><a href="/outside/native">Native app redirect</a></body></html>"""
+								"""<html><head>$layoutScript</head><body><a href="/outside/native" onclick="this.textContent='Opening native app'">Native app redirect</a></body></html>"""
 							}
 
 							path == "/outside/native" -> {
